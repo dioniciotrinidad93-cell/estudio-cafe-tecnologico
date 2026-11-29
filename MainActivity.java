@@ -17,6 +17,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputFilter;
@@ -27,7 +28,9 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -58,7 +61,7 @@ import java.util.function.IntSupplier;
 import java.util.function.LongConsumer;
 
 /**
- * Estudio Café Tecnológico, versión 0.7.
+ * Estudio Café Tecnológico, versión 0.8.
  * Interfaz hecha por código, pensada para lectores de pantalla (TalkBack, Jieshuo, Prudence):
  * solo botones y textos claros, sin iconos ni gestos de arrastrar.
  *
@@ -68,7 +71,9 @@ import java.util.function.LongConsumer;
  * imágenes, transiciones visuales, descripción de las imágenes, sonido de transición, proyectos
  * guardados y la opción de usar solo un fragmento del audio), agregar un audio a un video del
  * teléfono, convertir un video en audio, cambiar la voz de un audio con efectos y ecualizador, y
- * transcribir audios a texto. Cada una puede usarse con el asistente (pasos guiados y voz del
+ * transcribir audios a texto. Desde la versión 0.8 las imágenes se eligen de Fotos o de Archivos, el
+ * foco del lector de pantalla se queda donde estaba al cambiar una opción, el trabajo de video se
+ * guarda solo y hay un modo ligero para crear videos en teléfonos con poca memoria. Cada una puede usarse con el asistente (pasos guiados y voz del
  * teléfono) o en modo manual. El botón Más opciones, arriba a la derecha, trae Salir.
  */
 public class MainActivity extends Activity {
@@ -93,6 +98,7 @@ public class MainActivity extends Activity {
     private static final int PEDIDO_VIDEO = 6;
     private static final int PEDIDO_AUDIO_NUEVO = 7;
     private static final int PEDIDO_VOZ_EFECTO = 8;
+    private static final int PEDIDO_FOTOS = 9;
 
     private ScrollView scroll;
     private LinearLayout contenido;
@@ -245,6 +251,22 @@ public class MainActivity extends Activity {
     private final Frag mzFrag = new Frag(); // música de la mezcla
     private final Frag avFrag = new Frag(); // audio nuevo para un video del teléfono
 
+    // Estado de la versión 0.8
+    /** Modo de procesamiento del video: 0 normal, 1 ligero, 2 muy ligero. */
+    private int vdLigero = 0;
+    /** Nombre del proyecto que la aplicación guarda sola (guardado automático). */
+    private static final String AUTOGUARDADO = "Autoguardado";
+    private String autoUltimo = "";
+    // Para que el foco del lector de pantalla se quede donde estaba al cambiar una opción.
+    private String tituloActual = "";
+    private int ultimoToque = -1; // posición, en la pantalla, del último botón o casilla tocado
+    private int ultimoToquePantalla = -1;
+    private boolean pantallaTransitoria = false; // la pantalla actual es una de avance
+    private boolean entraTransitoria = false; // la próxima pantalla será una de avance
+    private String focoTitulo = null;
+    private int focoIndice = -1;
+    private int focoScroll = 0;
+
     // Convertir un video en audio (sugerencia de Leo, de México)
     private Uri eaVideoUri;
     private String eaVideoNombre;
@@ -259,6 +281,7 @@ public class MainActivity extends Activity {
         super.onCreate(estado);
         setTitle("Estudio Café Tecnológico");
         prefs = getSharedPreferences("estudio", MODE_PRIVATE);
+        vdLigero = entre(prefs.getInt("vd_ligero", 0), 0, Video.NOMBRES_LIGERO.length - 1);
 
         scroll = new ScrollView(this);
         contenido = new LinearLayout(this);
@@ -362,6 +385,8 @@ public class MainActivity extends Activity {
         detenerVista();
         if (tts != null) tts.stop();
         // La grabación no se pausa al salir: sigue en segundo plano con el servicio en primer plano.
+        // Android puede cerrar la aplicación en segundo plano, así que el trabajo de video se guarda.
+        autoguardar();
         super.onPause();
     }
 
@@ -408,6 +433,25 @@ public class MainActivity extends Activity {
     }
 
     private void nuevaPantalla(final String titulo, Runnable atras) {
+        // Al dejar una pantalla normal se recuerda dónde estaba el foco (el último botón o casilla
+        // tocado) y cuánto se había bajado. Si la nueva pantalla es la misma con una opción
+        // cambiada, el foco vuelve a ese lugar en vez de saltar al principio. Las pantallas de
+        // avance no borran lo recordado, para volver al mismo sitio cuando terminan.
+        if (!pantallaTransitoria) {
+            focoTitulo = tituloActual;
+            focoIndice = ultimoToquePantalla == pantallaId ? ultimoToque : -1;
+            focoScroll = scroll.getScrollY();
+        }
+        final boolean entra = entraTransitoria;
+        entraTransitoria = false;
+        pantallaTransitoria = entra;
+        if (!entra) autoguardar();
+        final boolean mismaPantalla = !entra && focoTitulo != null && focoTitulo.equals(titulo)
+                && focoIndice >= 0;
+        final int indice = focoIndice;
+        final int desplazamiento = focoScroll;
+        if (mismaPantalla) focoTitulo = null;
+        tituloActual = titulo;
         pantallaId++;
         volver = atras;
         detenerVista();
@@ -419,8 +463,43 @@ public class MainActivity extends Activity {
         t.setAccessibilityHeading(true);
         t.setPadding(0, 0, 0, dp(12));
         contenido.addView(t);
-        scroll.scrollTo(0, 0);
-        contenido.post(() -> contenido.announceForAccessibility(titulo));
+        if (mismaPantalla) {
+            restaurarFoco(indice, desplazamiento);
+        } else {
+            scroll.scrollTo(0, 0);
+            contenido.post(() -> contenido.announceForAccessibility(titulo));
+        }
+    }
+
+    /** Recuerda cuál fue el último botón o casilla tocado de la pantalla. */
+    private void marcarToque(View v) {
+        int i = contenido.indexOfChild(v);
+        if (i >= 0) {
+            ultimoToque = i;
+            ultimoToquePantalla = pantallaId;
+        }
+    }
+
+    /** Vuelve a bajar hasta donde estaba la pantalla y deja el foco en el mismo lugar. */
+    private void restaurarFoco(final int indice, final int desplazamiento) {
+        contenido.getViewTreeObserver().addOnGlobalLayoutListener(
+                new ViewTreeObserver.OnGlobalLayoutListener() {
+                    @Override
+                    public void onGlobalLayout() {
+                        ViewTreeObserver vo = contenido.getViewTreeObserver();
+                        if (vo.isAlive()) vo.removeOnGlobalLayoutListener(this);
+                        scroll.scrollTo(0, desplazamiento);
+                    }
+                });
+        final int id = pantallaId;
+        contenido.postDelayed(() -> {
+            if (id != pantallaId) return;
+            int n = contenido.getChildCount();
+            if (n == 0) return;
+            View v = contenido.getChildAt(Math.min(indice, n - 1));
+            v.requestFocus();
+            v.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+        }, 150);
     }
 
     private TextView texto(String s) {
@@ -447,7 +526,10 @@ public class MainActivity extends Activity {
         b.setText(s);
         b.setAllCaps(false);
         b.setTextSize(18);
-        b.setOnClickListener(v -> accion.run());
+        b.setOnClickListener(v -> {
+            marcarToque(v);
+            accion.run();
+        });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(8);
@@ -460,7 +542,10 @@ public class MainActivity extends Activity {
         c.setText(s);
         c.setTextSize(18);
         c.setChecked(marcada);
-        c.setOnCheckedChangeListener((v, m) -> alCambiar.accept(m));
+        c.setOnCheckedChangeListener((v, m) -> {
+            marcarToque(v);
+            alCambiar.accept(m);
+        });
         contenido.addView(c);
         return c;
     }
@@ -679,11 +764,51 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Pregunta si las imágenes se eligen de Fotos (la galería, que deja marcar varias a la vez) o de
+     * Archivos (las carpetas del teléfono). Sugerencia de Karime.
+     */
+    private void elegirOrigenImagenes(final Consumer<List<Uri>> alElegir) {
+        final String[] opciones = {
+            "Fotos: la galería del teléfono, cómoda para elegir varias a la vez",
+            "Archivos: las carpetas del teléfono"};
+        new AlertDialog.Builder(this)
+                .setTitle("¿De dónde quieres elegir las imágenes?")
+                .setItems(opciones, (d, cual) -> {
+                    if (cual == 0) elegirFotos(alElegir);
+                    else elegirArchivo(PEDIDO_IMAGENES, "image/*", true, alElegir);
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    /** Abre la galería de fotos. Si el teléfono no tiene una, abre las carpetas. */
+    private void elegirFotos(final Consumer<List<Uri>> alElegir) {
+        Intent i;
+        if (Build.VERSION.SDK_INT >= 33) {
+            i = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit());
+        } else {
+            i = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+            i.setType("image/*");
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }
+        pedidoActual = PEDIDO_FOTOS;
+        alSeleccionar = alElegir;
+        try {
+            startActivityForResult(i, PEDIDO_FOTOS);
+        } catch (ActivityNotFoundException e) {
+            aviso("No encontré una galería de fotos en el teléfono. Abro las carpetas.");
+            elegirArchivo(PEDIDO_IMAGENES, "image/*", true, alElegir);
+        }
+    }
+
     @Override
     protected void onActivityResult(int pedido, int resultado, Intent datos) {
         super.onActivityResult(pedido, resultado, datos);
         if (alSeleccionar == null && resultado == RESULT_OK && pedido >= PEDIDO_VOZ
-                && pedido <= PEDIDO_VOZ_EFECTO) {
+                && pedido <= PEDIDO_FOTOS) {
             aviso("La aplicación se reinició mientras elegías el archivo. Vuelve a elegirlo, por favor.");
             return;
         }
@@ -750,6 +875,7 @@ public class MainActivity extends Activity {
     /** Muestra una pantalla de avance, hace el trabajo en segundo plano y sigue con ok, atras o un error. */
     private void trabajar(String titulo, String detalle, final Trabajo t, final Runnable ok,
             final Runnable atras) {
+        entraTransitoria = true;
         nuevaPantalla(titulo, null);
         cancelar = false;
         texto(detalle);
@@ -911,6 +1037,7 @@ public class MainActivity extends Activity {
         boton("Grabar un audio con el micrófono", () -> entrar(this::grInicio, this::grManual));
         boton("Mezclar audio con música de fondo", () -> entrar(this::mzInicio, this::mzManual));
         boton("Crear video con audio e imágenes", () -> entrar(this::vdInicio, this::vdManual));
+        botonRecuperar();
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
         boton("Convertir un video en audio", () -> entrar(this::eaInicio, this::eaManual));
         boton("Cambiar la voz de un audio con efectos y ecualizador", () ->
@@ -1747,7 +1874,7 @@ public class MainActivity extends Activity {
                 : "Tienes " + n + (n == 1 ? " imagen." : " imágenes.")
                 + " Toca una imagen para moverla, quitarla, describirla, ponerle texto o cambiar su duración y su zoom.");
         boton(n == 0 ? "Elegir imágenes" : "Agregar más imágenes", () ->
-                elegirArchivo(PEDIDO_IMAGENES, "image/*", true, uris -> vdAgregar(uris, refrescar)));
+                elegirOrigenImagenes(uris -> vdAgregar(uris, refrescar)));
         vdListaImagenes(refrescar);
         if (n > 0) {
             encabezado("Descripción de las imágenes");
@@ -2005,6 +2132,15 @@ public class MainActivity extends Activity {
         ciclo("Tamaño del video", Video.NOMBRES_FORMATO, () -> vdFormato, v -> vdFormato = v);
         ciclo("Encuadre de las imágenes", Video.NOMBRES_ENCUADRE, () -> vdEncuadre,
                 v -> vdEncuadre = v);
+        texto("Si tu teléfono se pone lento, se calienta o la aplicación se cierra al crear el "
+                + "video, prueba un modo ligero: baja el tamaño del video y los cuadros por "
+                + "segundo de los movimientos, así se crea más rápido y gasta menos memoria, a "
+                + "cambio de menos calidad. El modo normal da la mejor calidad. Lo que elijas se "
+                + "queda para los próximos videos.");
+        ciclo("Modo de procesamiento", Video.NOMBRES_LIGERO, () -> vdLigero, v -> {
+            vdLigero = v;
+            prefs.edit().putInt("vd_ligero", v).apply();
+        });
     }
 
     private void vdBloqueDuracion(final Runnable refrescar) {
@@ -2090,6 +2226,10 @@ public class MainActivity extends Activity {
         int n = vdImagenes.size();
         String t = "Se creará un video de " + textoDuracion(Math.round(vdTotalSeg())) + " con " + n
                 + (n == 1 ? " imagen" : " imágenes") + ". Puede tardar varios minutos si el audio es largo.";
+        int[] tam = Video.tamano(vdFormato, vdLigero);
+        t += " El video medirá " + tam[0] + " por " + tam[1] + " píxeles"
+                + (vdLigero == 1 ? ", en modo ligero" : (vdLigero == 2 ? ", en modo muy ligero" : ""))
+                + ".";
         if (Video.hayZoom(vdImagenes)) {
             t += " Como hay zoom, el video se crea cuadro por cuadro con la mejor calidad y tarda "
                     + "mucho más: puede tardar tanto como lo que dura el video, o más, según tu "
@@ -2112,6 +2252,11 @@ public class MainActivity extends Activity {
         texto(vdProyecto.isEmpty()
                 ? "Guarda este trabajo como proyecto para seguirlo después sin volver a elegir todo."
                 : "Proyecto actual: " + vdProyecto + ".");
+        texto("Además, la aplicación guarda sola tu trabajo de video como el proyecto "
+                + AUTOGUARDADO + ", cada vez que cambias de pantalla o sales de la aplicación, y "
+                + "puedes recuperarlo desde el menú principal. Consejo: las imágenes que eliges "
+                + "desde Fotos pueden dejar de estar disponibles cuando se cierra la aplicación; "
+                + "para que un proyecto siempre las encuentre, elígelas desde Archivos.");
         final EditText nombre = campoNombre("Nombre del proyecto",
                 vdProyecto.isEmpty() ? "Mi proyecto de video" : vdProyecto);
         final TextView estado = texto("");
@@ -2142,6 +2287,7 @@ public class MainActivity extends Activity {
         final int flash = vdFlash;
         final int transVis = vdTransVis;
         final int transVisDur = vdTransVisDur;
+        final int ligero = vdLigero;
         final boolean trans = vdTrans && imagenes.size() > 1;
         final int tipo = vdTransTipo;
         final int vol = vdTransVol;
@@ -2169,7 +2315,7 @@ public class MainActivity extends Activity {
                         }
                         Audio.pcmAM4a(origen, m4a, escalar(p, trans ? 4 : 0, 8), c);
                         Video.crear(this, imagenes, dur, m4a, total, formato, encuadre, flash,
-                                transVis, transVisDur, fin, solo, escalar(p, 8, 98), c);
+                                transVis, transVisDur, ligero, fin, solo, escalar(p, 8, 98), c);
                         resultado[0] = Audio.guardar(this, fin, nombre, "video/mp4", true);
                         p.porcentaje(100);
                     } finally {
@@ -2213,6 +2359,7 @@ public class MainActivity extends Activity {
         texto(t);
         guia(t);
         boton("Comenzar", this::vdPasoAudio);
+        botonRecuperar();
         boton("Abrir un proyecto guardado", this::mostrarProyectos);
         boton("Volver al menú", this::mostrarMenu);
     }
@@ -2297,6 +2444,7 @@ public class MainActivity extends Activity {
         vdBloqueImagenes(this::vdManual);
         if (vdAudioPcm == null || vdImagenes.isEmpty()) {
             texto("Cuando elijas el audio y al menos una imagen, aparecerán los demás ajustes.");
+            botonRecuperar();
             boton("Abrir un proyecto guardado", this::mostrarProyectos);
             boton("Volver al menú", this::mostrarMenu);
             return;
@@ -4254,6 +4402,11 @@ public class MainActivity extends Activity {
 
     private void mostrarProyecto(final String nombre) {
         nuevaPantalla("Proyecto " + nombre, this::mostrarProyectos);
+        if (AUTOGUARDADO.equals(nombre)) {
+            texto("Este es el guardado automático: la aplicación lo actualiza sola con tu último "
+                    + "trabajo de video. Si guardas un proyecto con nombre, el automático no lo "
+                    + "toca.");
+        }
         texto("Abrir el proyecto recupera el audio, las imágenes, el orden, las duraciones, el zoom, "
                 + "el sonido de transición, el destello, el texto de cada imagen con su fuente y sus "
                 + "colores, el formato y las descripciones.");
@@ -4277,49 +4430,59 @@ public class MainActivity extends Activity {
         boton("No, volver", () -> mostrarProyecto(nombre));
     }
 
+    /** Todo lo que hace falta para volver a armar el video: lo que se guarda en un proyecto. */
+    private JSONObject proyectoJson() throws Exception {
+        JSONObject j = new JSONObject();
+        j.put("version", 1);
+        // La dirección del audio se guarda aunque se esté leyendo de nuevo en este momento.
+        j.put("audioUri", vdAudioUri != null ? vdAudioUri.toString() : "");
+        j.put("audioNombre", vdAudioNombre == null ? "" : vdAudioNombre);
+        j.put("fragIni", vdAudioPcm != null && vdFrag.activo() ? vdFrag.ini / (double) Audio.HZ : 0);
+        j.put("fragFin", vdAudioPcm != null && vdFrag.activo() ? vdFrag.fin / (double) Audio.HZ : 0);
+        j.put("formato", vdFormato);
+        j.put("encuadre", vdEncuadre);
+        j.put("personal", vdPersonal);
+        j.put("trans", vdTrans);
+        j.put("transTipo", vdTransTipo);
+        j.put("transVol", vdTransVol);
+        j.put("zoomGlobal", vdZoomGlobal);
+        j.put("flash", vdFlash);
+        j.put("transVis", vdTransVis);
+        j.put("transVisDur", vdTransVisDur);
+        j.put("ligero", vdLigero);
+        j.put("nombreSalida", vdNombreSalida);
+        JSONArray a = new JSONArray();
+        for (Video.Imagen im : new ArrayList<>(vdImagenes)) {
+            JSONObject o = new JSONObject();
+            o.put("uri", im.uri.toString());
+            o.put("nombre", im.nombre);
+            o.put("ancho", im.ancho);
+            o.put("alto", im.alto);
+            o.put("nitidez", im.nitidez);
+            o.put("seg", im.seg);
+            o.put("zoom", im.zoom);
+            o.put("descripcion", im.descripcion == null ? "" : im.descripcion);
+            o.put("rotulo", im.rotulo == null ? "" : im.rotulo);
+            o.put("rotuloPos", im.rotuloPos);
+            o.put("rotuloTam", im.rotuloTam);
+            o.put("rotuloFondo", im.rotuloFondo);
+            o.put("rotuloFuente", im.rotuloFuente);
+            o.put("rotuloColor", im.rotuloColor);
+            o.put("rotuloFondoColor", im.rotuloFondoColor);
+            o.put("rotuloAnim", im.rotuloAnim);
+            a.put(o);
+        }
+        j.put("imagenes", a);
+        return j;
+    }
+
     private void guardarProyecto(String deseado, TextView estado) {
         String nombre = Proyectos.limpio(deseado);
         if (nombre.isEmpty()) nombre = "Mi proyecto de video";
+        // El nombre Autoguardado es del guardado automático: un proyecto con nombre no se mezcla.
+        if (AUTOGUARDADO.equalsIgnoreCase(nombre)) nombre = AUTOGUARDADO + " manual";
         try {
-            JSONObject j = new JSONObject();
-            j.put("version", 1);
-            j.put("audioUri", vdAudioPcm != null && vdAudioUri != null ? vdAudioUri.toString() : "");
-            j.put("audioNombre", vdAudioNombre == null ? "" : vdAudioNombre);
-            j.put("fragIni", vdAudioPcm != null && vdFrag.activo() ? vdFrag.ini / (double) Audio.HZ : 0);
-            j.put("fragFin", vdAudioPcm != null && vdFrag.activo() ? vdFrag.fin / (double) Audio.HZ : 0);
-            j.put("formato", vdFormato);
-            j.put("encuadre", vdEncuadre);
-            j.put("personal", vdPersonal);
-            j.put("trans", vdTrans);
-            j.put("transTipo", vdTransTipo);
-            j.put("transVol", vdTransVol);
-            j.put("zoomGlobal", vdZoomGlobal);
-            j.put("flash", vdFlash);
-            j.put("transVis", vdTransVis);
-            j.put("transVisDur", vdTransVisDur);
-            j.put("nombreSalida", vdNombreSalida);
-            JSONArray a = new JSONArray();
-            for (Video.Imagen im : vdImagenes) {
-                JSONObject o = new JSONObject();
-                o.put("uri", im.uri.toString());
-                o.put("nombre", im.nombre);
-                o.put("ancho", im.ancho);
-                o.put("alto", im.alto);
-                o.put("nitidez", im.nitidez);
-                o.put("seg", im.seg);
-                o.put("zoom", im.zoom);
-                o.put("descripcion", im.descripcion == null ? "" : im.descripcion);
-                o.put("rotulo", im.rotulo == null ? "" : im.rotulo);
-                o.put("rotuloPos", im.rotuloPos);
-                o.put("rotuloTam", im.rotuloTam);
-                o.put("rotuloFondo", im.rotuloFondo);
-                o.put("rotuloFuente", im.rotuloFuente);
-                o.put("rotuloColor", im.rotuloColor);
-                o.put("rotuloFondoColor", im.rotuloFondoColor);
-                o.put("rotuloAnim", im.rotuloAnim);
-                a.put(o);
-            }
-            j.put("imagenes", a);
+            JSONObject j = proyectoJson();
             boolean existia = Proyectos.existe(this, nombre);
             Proyectos.guardar(this, nombre, j);
             vdProyecto = nombre;
@@ -4327,6 +4490,41 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             estado.setText("No pude guardar el proyecto. " + textoError(e));
         }
+    }
+
+    /**
+     * Guarda sola la copia de seguridad del trabajo de video. Se llama al cambiar de pantalla y al
+     * salir de la aplicación, y solo escribe si algo cambió. Si falla, no molesta a nadie.
+     */
+    private void autoguardar() {
+        if (vdImagenes.isEmpty()) return;
+        try {
+            JSONObject j = proyectoJson();
+            String s = j.toString();
+            if (s.equals(autoUltimo)) return;
+            Proyectos.guardar(this, AUTOGUARDADO, j);
+            autoUltimo = s;
+        } catch (Throwable ignorada) {
+            // la copia de seguridad es un extra: si no se puede, el trabajo sigue igual
+        }
+    }
+
+    private String fechaAutoguardado() {
+        for (Proyectos.Item it : Proyectos.listar(this)) {
+            if (AUTOGUARDADO.equals(it.nombre)) {
+                DateFormat df = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT,
+                        new Locale("es"));
+                return ". Guardado el " + df.format(new Date(it.fecha)) + ".";
+            }
+        }
+        return "";
+    }
+
+    /** Si hay un guardado automático, ofrece recuperarlo. */
+    private void botonRecuperar() {
+        if (!Proyectos.existe(this, AUTOGUARDADO)) return;
+        boton("Recuperar mi último trabajo de video, guardado automáticamente" + fechaAutoguardado(),
+                () -> abrirProyecto(AUTOGUARDADO));
     }
 
     private boolean legible(Uri u) {
@@ -4389,8 +4587,9 @@ public class MainActivity extends Activity {
                     Video.NOMBRES_TRANSICION_VISUAL.length - 1);
             vdTransVisDur = entre(j.optInt("transVisDur", 1), 0,
                     Video.NOMBRES_DURACION_TRANSICION.length - 1);
+            vdLigero = entre(j.optInt("ligero", vdLigero), 0, Video.NOMBRES_LIGERO.length - 1);
             vdNombreSalida = j.optString("nombreSalida", "Video con audio");
-            vdProyecto = nombre;
+            vdProyecto = AUTOGUARDADO.equals(nombre) ? "" : nombre;
             vdAudioPcm = null;
             final String audioTxt = j.optString("audioUri", "");
             final String audioNombre = j.optString("audioNombre", "audio");
@@ -4407,6 +4606,7 @@ public class MainActivity extends Activity {
                             () -> proyectoAbierto(nombre, faltan[0], false));
                 }, this::mostrarMenu);
             } else {
+                vdAudioUri = null;
                 proyectoAbierto(nombre, faltan[0], true);
             }
         } catch (Exception e) {
@@ -4415,7 +4615,8 @@ public class MainActivity extends Activity {
     }
 
     private void proyectoAbierto(String nombre, int imagenesFaltan, boolean sinAudio) {
-        StringBuilder m = new StringBuilder("Proyecto " + nombre + " abierto.");
+        StringBuilder m = new StringBuilder(AUTOGUARDADO.equals(nombre)
+                ? "Recuperé tu último trabajo de video." : "Proyecto " + nombre + " abierto.");
         if (sinAudio) m.append(" El audio ya no está disponible: elígelo otra vez.");
         if (imagenesFaltan > 0) {
             m.append(" ").append(imagenesFaltan)

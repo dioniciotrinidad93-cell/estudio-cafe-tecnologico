@@ -47,6 +47,26 @@ final class Video {
         "Alejar suavemente desde el centro"
     };
 
+    /** Modos de procesamiento: el ligero y el muy ligero bajan el tamaño y los cuadros por segundo. */
+    static final String[] NOMBRES_LIGERO = {
+        "Normal, la mejor calidad",
+        "Ligero: tamaño y cuadros reducidos, más rápido y con menos memoria",
+        "Muy ligero: para teléfonos con poca memoria, calidad básica"
+    };
+    /** Tamaños de cada formato en modo ligero (480p) y muy ligero. Todos múltiplos de 16. */
+    static final int[][] TAMANOS_LIGERO = {{848, 480}, {480, 848}, {480, 480}};
+    static final int[][] TAMANOS_MUY_LIGERO = {{512, 288}, {288, 512}, {288, 288}};
+    /** Cuadros por segundo cuando hay movimiento, según el modo. */
+    private static final int[] FPS_MOVIMIENTO = {FPS_ZOOM, 15, 10};
+
+    /** El ancho y el alto del video según el formato y el modo de procesamiento. */
+    static int[] tamano(int formato, int ligero) {
+        int f = limitar(formato, 0, TAMANOS.length - 1);
+        if (ligero == 1) return TAMANOS_LIGERO[f];
+        if (ligero == 2) return TAMANOS_MUY_LIGERO[f];
+        return TAMANOS[f];
+    }
+
     static final String[] NOMBRES_FORMATO = {
         "Horizontal 16 a 9, para YouTube",
         "Vertical 9 a 16, para TikTok, Reels y Shorts",
@@ -769,21 +789,27 @@ final class Video {
      * negro) llevó a volver al envío completo de la versión 0.4. Como el cuadro quieto ya está
      * calculado, repetirlo cuesta muy poco.
      *
+     * ligero es el modo de procesamiento (0 normal, 1 ligero, 2 muy ligero): los modos ligeros bajan
+     * el tamaño del video y los cuadros por segundo de los movimientos, y con ello el trabajo y la
+     * memoria que hacen falta; las imágenes quietas siguen a los mismos cuadros por segundo.
+     *
      * transVis es la transición visual entre imágenes (0 ninguna) y transDur su duración (0 a 2). La
      * transición empieza en el momento exacto en que cambia la imagen, igual que el sonido y el
      * destello, y dura como máximo la mitad de lo que dura la imagen nueva.
      */
     static void crear(Context c, List<Imagen> imagenes, double[] durSeg, File audioM4a,
             double totalSeg, int formato, int encuadre, int flash, int transVis, int transDur,
-            File salida, File temporal, Audio.Progreso prog, Audio.Cancelado can) throws Exception {
-        final int w = TAMANOS[formato][0];
-        final int h = TAMANOS[formato][1];
+            int ligero, File salida, File temporal, Audio.Progreso prog, Audio.Cancelado can)
+            throws Exception {
+        final int[] tam = tamano(formato, ligero);
+        final int w = tam[0];
+        final int h = tam[1];
         final boolean conZoom = hayZoom(imagenes);
         final boolean conFlash = flash > 0 && imagenes.size() > 1;
         final boolean conTransVis = transVis > 0 && imagenes.size() > 1;
         final boolean conAnimTexto = hayAnimTexto(imagenes);
         final boolean conMov = conZoom || conFlash || conTransVis || conAnimTexto;
-        final int fps = conMov ? FPS_ZOOM : FPS;
+        final int fps = conMov ? FPS_MOVIMIENTO[limitar(ligero, 0, FPS_MOVIMIENTO.length - 1)] : FPS;
         final float picoFlash = PICO_FLASH[limitar(flash, 0, PICO_FLASH.length - 1)];
         final int cuadrosTrans = (int) Math.round(
                 SEG_TRANSICION[limitar(transDur, 0, SEG_TRANSICION.length - 1)] * fps);
@@ -803,8 +829,13 @@ final class Video {
         MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
-        f.setInteger(MediaFormat.KEY_BIT_RATE,
-                (conZoom || conTransVis) ? 3000000 : (conMov ? 2000000 : 1000000));
+        int bitrate = (conZoom || conTransVis) ? 3000000 : (conMov ? 2000000 : 1000000);
+        if (ligero > 0) {
+            // Menos píxeles necesitan menos datos: se reduce en la misma proporción.
+            double razon = (w * (double) h) / (TAMANOS[formato][0] * (double) TAMANOS[formato][1]);
+            bitrate = (int) Math.max(250000, bitrate * razon);
+        }
+        f.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
         f.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
         f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, conMov ? 2 : 5);
         f.setInteger(MediaFormat.KEY_BITRATE_MODE,
