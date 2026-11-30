@@ -23,8 +23,11 @@ final class Efectos {
     static final int CUEVA = 4;
     static final int TELEFONO = 5;
     static final int DUO = 6;
-    /** Desde aquí, cada efecto es un preset del ecualizador. */
+    /** Desde aquí, cada efecto es un preset del ecualizador (hasta ARMONIA_AGUDA sin incluirlo). */
     static final int EQ0 = 7;
+    /** Armonía: una segunda voz en otro tono, más aguda o más grave. Van al final de la lista. */
+    static final int ARMONIA_AGUDA = 14;
+    static final int ARMONIA_GRAVE = 15;
 
     static final String[] NOMBRES = {
         "Ardilla: voz muy aguda",
@@ -40,7 +43,9 @@ final class Efectos {
         "Ecualizador, más agudos: más brillo",
         "Ecualizador, menos graves: quita el retumbo",
         "Ecualizador, realzar los medios: se entiende mejor",
-        "Ecualizador, música con fuerza: graves y agudos realzados"
+        "Ecualizador, música con fuerza: graves y agudos realzados",
+        "Armonía aguda: una segunda voz más aguda, en otro tono",
+        "Armonía grave: una segunda voz más grave, en otro tono"
     };
 
     static final String[] DESCRIPCIONES = {
@@ -70,7 +75,15 @@ final class Efectos {
         "Preset de ecualizador. Realza la zona media, que es donde está la mayor parte de la voz, "
                 + "para entender mejor lo que se dice aunque haya ruido o música de fondo.",
         "Preset de ecualizador para música. Sube los graves y los agudos y baja un poco los medios, "
-                + "para que la música suene potente y con brillo."
+                + "para que la música suene potente y con brillo.",
+        "Suma a la voz una segunda voz en otro tono, más aguda, como cuando alguien habla o canta en "
+                + "armonía. La intensidad elige la distancia entre las dos voces: con 1 están muy "
+                + "cerca, con 5 la segunda suena una quinta más arriba y con 10, una octava más "
+                + "arriba. Funciona mejor con una sola voz y sin música de fondo.",
+        "Suma a la voz una segunda voz en otro tono, más grave, como cuando alguien acompaña la voz "
+                + "con una voz más profunda. La intensidad elige la distancia entre las dos voces: "
+                + "con 1 están muy cerca, con 5 la segunda suena una quinta más abajo y con 10, una "
+                + "octava más abajo. Funciona mejor con una sola voz y sin música de fondo."
     };
 
     static int limitar(int intensidad) {
@@ -111,6 +124,12 @@ final class Efectos {
             case DUO:
                 return base + "la segunda voz se nota " + grado(i) + " y llega "
                         + retardoDuoMs(i) + " milésimas de segundo después de la original.";
+            case ARMONIA_AGUDA:
+                return base + "la segunda voz suena " + INTERVALOS[i - 1] + " más aguda, a "
+                        + SEMITONOS[i - 1] + " semitonos de la original.";
+            case ARMONIA_GRAVE:
+                return base + "la segunda voz suena " + INTERVALOS[i - 1] + " más grave, a "
+                        + SEMITONOS[i - 1] + " semitonos de la original.";
             case TELEFONO:
                 return base + "voz de teléfono antiguo, " + grado(i) + " marcada.";
             default:
@@ -147,6 +166,17 @@ final class Efectos {
         double fb = realimentacionEco(i);
         long veces = (long) Math.ceil(Math.log(0.001) / Math.log(fb));
         return Math.min(8L * HZ, veces * r);
+    }
+
+    /** Distancia de la segunda voz de la armonía, según la intensidad de 1 a 10. */
+    private static final int[] SEMITONOS = {2, 3, 4, 5, 7, 8, 9, 10, 11, 12};
+    private static final String[] INTERVALOS = {"una segunda", "una tercera menor",
+        "una tercera mayor", "una cuarta", "una quinta", "una sexta menor", "una sexta mayor",
+        "una séptima menor", "una séptima mayor", "una octava"};
+
+    private static double razonArmonia(int i, boolean aguda) {
+        int s = SEMITONOS[limitar(i) - 1];
+        return Math.pow(2, (aguda ? s : -s) / 12.0);
     }
 
     private static int retardoDuoMs(int i) {
@@ -220,6 +250,14 @@ final class Efectos {
                     c[1] = new Duo(i, Math.PI, 3);
                     cl = HZ / 8;
                     break;
+                case ARMONIA_AGUDA:
+                case ARMONIA_GRAVE: {
+                    double r = razonArmonia(i, efecto == ARMONIA_AGUDA);
+                    c[0] = new Armonia(r, i);
+                    c[1] = new Armonia(r, i);
+                    cl = 2L * Tono.VENTANA;
+                    break;
+                }
                 case TELEFONO:
                     c[0] = new Telefono(i);
                     c[1] = new Telefono(i);
@@ -291,6 +329,28 @@ final class Efectos {
             else if (fase < 0) fase += 1;
             w++;
             return y;
+        }
+    }
+
+    // ---------- Armonía: una segunda voz en otro tono ----------
+
+    /**
+     * Suma a la voz una copia con el tono cambiado (sin cambiar la velocidad), como una segunda voz
+     * que acompaña a la primera. Usa el mismo cambio de tono de Ardilla y Gigante.
+     */
+    private static final class Armonia implements Canal {
+        private final Tono segunda;
+        private final float seco = 0.75f;
+        private final float humedo;
+
+        Armonia(double razon, int i) {
+            segunda = new Tono(razon);
+            humedo = (float) (0.30 + 0.025 * i);
+        }
+
+        @Override
+        public float proc(float x) {
+            return seco * x + humedo * segunda.proc(x);
         }
     }
 

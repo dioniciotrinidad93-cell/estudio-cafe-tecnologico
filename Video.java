@@ -5,9 +5,15 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.media.ExifInterface;
 import android.media.Image;
 import android.media.MediaCodec;
@@ -124,8 +130,102 @@ final class Video {
         "Fundido por negro: la imagen se oscurece y aparece la siguiente",
         "Deslizar: la imagen nueva empuja a la anterior hacia la izquierda",
         "Subir: la imagen nueva entra desde abajo",
-        "Cortina: la imagen nueva se descubre de izquierda a derecha"
+        "Cortina: la imagen nueva se descubre de izquierda a derecha",
+        "Deslizar a la derecha: la imagen nueva empuja a la anterior hacia la derecha",
+        "Persianas: la imagen nueva aparece en franjas horizontales",
+        "Círculo: la imagen nueva se abre desde el centro, como un iris",
+        "Zoom: la imagen nueva crece desde el centro mientras aparece"
     };
+
+    /** Filtros de color para todas las imágenes (sugerencia de Karime: más efectos visuales). */
+    static final String[] NOMBRES_FILTRO = {
+        "Sin filtro, colores originales",
+        "Blanco y negro",
+        "Sepia, tono marrón de foto antigua",
+        "Cálido, tonos dorados y naranjas",
+        "Frío, tonos azulados",
+        "Vívido, colores más intensos",
+        "Desvaído, colores apagados de foto vieja",
+        "Blanco y negro con mucho contraste"
+    };
+
+    /** Oscurecimiento de los bordes del cuadro, para centrar la mirada. */
+    static final String[] NOMBRES_VINETA = {
+        "Sin viñeta",
+        "Viñeta suave: los bordes se oscurecen un poco",
+        "Viñeta fuerte: los bordes se oscurecen mucho"
+    };
+    private static final int[] ALFA_VINETA = {0, 110, 190};
+
+    private static ColorMatrix contrasteMatriz(float k) {
+        float t = 128f * (1f - k);
+        return new ColorMatrix(new float[] {
+            k, 0, 0, 0, t,
+            0, k, 0, 0, t,
+            0, 0, k, 0, t,
+            0, 0, 0, 1, 0});
+    }
+
+    /** El filtro de color elegido, o null si no hay (0). */
+    static ColorFilter filtroColor(int i) {
+        ColorMatrix m = new ColorMatrix();
+        switch (i) {
+            case 1:
+                m.setSaturation(0f);
+                break;
+            case 2:
+                m.set(new float[] {
+                    0.393f, 0.769f, 0.189f, 0, 0,
+                    0.349f, 0.686f, 0.168f, 0, 0,
+                    0.272f, 0.534f, 0.131f, 0, 0,
+                    0, 0, 0, 1, 0});
+                break;
+            case 3:
+                m.set(new float[] {
+                    1.10f, 0, 0, 0, 8,
+                    0, 1.02f, 0, 0, 0,
+                    0, 0, 0.86f, 0, -8,
+                    0, 0, 0, 1, 0});
+                break;
+            case 4:
+                m.set(new float[] {
+                    0.88f, 0, 0, 0, -6,
+                    0, 1.00f, 0, 0, 0,
+                    0, 0, 1.14f, 0, 10,
+                    0, 0, 0, 1, 0});
+                break;
+            case 5:
+                m.setSaturation(1.5f);
+                m.postConcat(contrasteMatriz(1.12f));
+                break;
+            case 6:
+                m.setSaturation(0.55f);
+                m.postConcat(contrasteMatriz(0.88f));
+                break;
+            case 7:
+                m.setSaturation(0f);
+                m.postConcat(contrasteMatriz(1.5f));
+                break;
+            default:
+                return null;
+        }
+        return new ColorMatrixColorFilter(m);
+    }
+
+    /** Una capa transparente con los bordes oscurecidos, del tamaño del cuadro; null si no hay viñeta. */
+    static Bitmap crearVineta(int w, int h, int nivel) {
+        if (nivel <= 0) return null;
+        int alfa = ALFA_VINETA[limitar(nivel, 0, ALFA_VINETA.length - 1)];
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        float radio = (float) Math.hypot(w, h) / 2f;
+        RadialGradient g = new RadialGradient(w / 2f, h / 2f, radio,
+                new int[] {Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(alfa, 0, 0, 0)},
+                new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP);
+        Paint pt = new Paint();
+        pt.setShader(g);
+        new Canvas(b).drawRect(0, 0, w, h, pt);
+        return b;
+    }
     static final String[] NOMBRES_DURACION_TRANSICION = {
         "Rápida, medio segundo", "Normal, un segundo", "Lenta, un segundo y medio"};
     private static final double[] SEG_TRANSICION = {0.5, 1.0, 1.5};
@@ -367,7 +467,8 @@ final class Video {
     // ---------- Composición del cuadro ----------
 
     /** Prepara el fondo del cuadro: negro, o la imagen muy difuminada si el encuadre es el 1. */
-    private static void dibujarFondo(Bitmap src, Bitmap dest, int w, int h, int modo) {
+    private static void dibujarFondo(Bitmap src, Bitmap dest, int w, int h, int modo,
+            ColorFilter cf) {
         Canvas cv = new Canvas(dest);
         Paint pt = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         cv.drawColor(Color.BLACK);
@@ -383,6 +484,7 @@ final class Video {
         float dh2 = sh * s2;
         c2.drawBitmap(src, null, new RectF((pw - dw2) / 2, (ph - dh2) / 2, (pw + dw2) / 2,
                 (ph + dh2) / 2), pt);
+        pt.setColorFilter(cf);
         cv.drawBitmap(peq, null, new RectF(0, 0, w, h), pt);
         peq.recycle();
         cv.drawColor(Color.argb(110, 0, 0, 0));
@@ -574,6 +676,46 @@ final class Video {
                 cv.drawBitmap(sale, 0, -s * h, null);
                 cv.drawBitmap(entra, 0, (1f - s) * h, null);
                 break;
+            case 6:
+                cv.drawBitmap(sale, s * w, 0, null);
+                cv.drawBitmap(entra, -(1f - s) * w, 0, null);
+                break;
+            case 7: {
+                cv.drawBitmap(sale, 0, 0, null);
+                Path franjas = new Path();
+                final int cuantas = 8;
+                float alto = h / (float) cuantas;
+                for (int k = 0; k < cuantas; k++) {
+                    float y0 = k * alto;
+                    franjas.addRect(0, y0, w, y0 + alto * s, Path.Direction.CW);
+                }
+                cv.save();
+                cv.clipPath(franjas);
+                cv.drawBitmap(entra, 0, 0, null);
+                cv.restore();
+                break;
+            }
+            case 8: {
+                cv.drawBitmap(sale, 0, 0, null);
+                Path circulo = new Path();
+                circulo.addCircle(w / 2f, h / 2f, s * (float) Math.hypot(w, h) / 2f,
+                        Path.Direction.CW);
+                cv.save();
+                cv.clipPath(circulo);
+                cv.drawBitmap(entra, 0, 0, null);
+                cv.restore();
+                break;
+            }
+            case 9: {
+                cv.drawBitmap(sale, 0, 0, null);
+                float k = 0.5f + 0.5f * s;
+                pt.setAlpha(Math.round(255f * s));
+                cv.save();
+                cv.scale(k, k, w / 2f, h / 2f);
+                cv.drawBitmap(entra, 0, 0, pt);
+                cv.restore();
+                break;
+            }
             default:
                 cv.drawBitmap(sale, 0, 0, null);
                 cv.save();
@@ -586,7 +728,7 @@ final class Video {
 
     /** Dibuja el cuadro: el fondo, la imagen aumentada z veces desde el centro y el texto encima. */
     private static void dibujarPrimerPlano(Bitmap src, Bitmap fondo, Bitmap dest, int w, int h,
-            int modo, float z, Rotulo rot, AnimTexto an) {
+            int modo, float z, Rotulo rot, AnimTexto an, ColorFilter cf, Bitmap vig) {
         Canvas cv = new Canvas(dest);
         Paint pt = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         cv.drawBitmap(fondo, 0, 0, null);
@@ -596,8 +738,10 @@ final class Video {
                 : Math.min((float) w / sw, (float) h / sh);
         float dw = sw * s * z;
         float dh = sh * s * z;
+        pt.setColorFilter(cf);
         cv.drawBitmap(src, null, new RectF((w - dw) / 2, (h - dh) / 2, (w + dw) / 2,
                 (h + dh) / 2), pt);
+        if (vig != null) cv.drawBitmap(vig, 0, 0, null);
         if (rot == null) return;
         rot.dibujar(an == null ? -1 : an.letras);
         float alfa = an == null ? 1f : an.alfa;
@@ -796,11 +940,14 @@ final class Video {
      * transVis es la transición visual entre imágenes (0 ninguna) y transDur su duración (0 a 2). La
      * transición empieza en el momento exacto en que cambia la imagen, igual que el sonido y el
      * destello, y dura como máximo la mitad de lo que dura la imagen nueva.
+     *
+     * filtro es el filtro de color (0 ninguno, ver NOMBRES_FILTRO) y vineta el oscurecimiento de los
+     * bordes (0 ninguna, ver NOMBRES_VINETA). Son efectos fijos: no piden más cuadros por segundo.
      */
     static void crear(Context c, List<Imagen> imagenes, double[] durSeg, File audioM4a,
             double totalSeg, int formato, int encuadre, int flash, int transVis, int transDur,
-            int ligero, File salida, File temporal, Audio.Progreso prog, Audio.Cancelado can)
-            throws Exception {
+            int ligero, int filtro, int vineta, File salida, File temporal, Audio.Progreso prog,
+            Audio.Cancelado can) throws Exception {
         final int[] tam = tamano(formato, ligero);
         final int w = tam[0];
         final int h = tam[1];
@@ -886,6 +1033,8 @@ final class Video {
             Bitmap fondoB = conTransVis ? Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) : null;
             Bitmap mezcla = conTransVis ? Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) : null;
             Bitmap saliente = conTransVis ? Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) : null;
+            final ColorFilter cf = filtroColor(filtro);
+            final Bitmap vig = crearVineta(w, h, vineta);
             Bitmap prevSrc = null;
             Bitmap prevFondo = null;
             Rotulo prevRot = null;
@@ -906,7 +1055,7 @@ final class Video {
                 // Con zoom se carga la imagen más grande, para que al acercarla no se vea borrosa.
                 Bitmap src = cargar(c, im.uri, zoomea ? Math.max(w, h) * 3 / 2 : Math.max(w, h));
                 Bitmap fondo = (conTransVis && prevFondo == fondoA) ? fondoB : fondoA;
-                dibujarFondo(src, fondo, w, h, encuadre);
+                dibujarFondo(src, fondo, w, h, encuadre, cf);
                 final Rotulo rot = rotulo(im, w, h);
                 final long ini = cuadroActual;
                 final long cuantos = fin - ini;
@@ -924,7 +1073,7 @@ final class Video {
                     float zFin = prevZoom == 1 ? (float) (1 + ZOOM_MAX) : 1f;
                     animar(prevIm, prevCuantos - 1, prevCuantos, fps, prevRot, an);
                     dibujarPrimerPlano(prevSrc, prevFondo, saliente, w, h, encuadre, zFin, prevRot,
-                            an);
+                            an, cf, vig);
                 }
                 final long[] ventAnim = cuadrosAnimTexto(im, rot, cuantos, fps);
                 final long inicioSalida = ventAnim[1] > 0 ? fin - ventAnim[1] : Long.MAX_VALUE;
@@ -949,7 +1098,8 @@ final class Video {
                                         : 1 + ZOOM_MAX * (1 - s));
                             }
                             animar(im, rel, cuantos, fps, rot, an);
-                            dibujarPrimerPlano(src, fondo, cuadro, w, h, encuadre, z, rot, an);
+                            dibujarPrimerPlano(src, fondo, cuadro, w, h, encuadre, z, rot, an, cf,
+                                    vig);
                             Bitmap listo = cuadro;
                             if (enTrans) {
                                 mezclarTransicion(transVis, (rel + 1f) / (nTr + 1f), cuadro,
@@ -961,7 +1111,8 @@ final class Video {
                         } else {
                             if (!baseLista) {
                                 an.reiniciar();
-                                dibujarPrimerPlano(src, fondo, cuadro, w, h, encuadre, 1f, rot, an);
+                                dibujarPrimerPlano(src, fondo, cuadro, w, h, encuadre, 1f, rot, an,
+                                        cf, vig);
                                 aYuv(cuadro, w, h, px, yy, uu, vv);
                                 baseLista = true;
                             }
@@ -1018,6 +1169,7 @@ final class Video {
             if (fondoB != null) fondoB.recycle();
             if (mezcla != null) mezcla.recycle();
             if (saliente != null) saliente.recycle();
+            if (vig != null) vig.recycle();
             if (prevSrc != null) prevSrc.recycle();
             if (prevRot != null) prevRot.liberar();
             muxIniciado = est[1] == 1;

@@ -35,6 +35,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="audio/*" />
                 <data android:mimeType="video/*" />
+                <data android:mimeType="image/*" />
                 <data android:mimeType="application/ogg" />
             </intent-filter>
             <intent-filter>
@@ -42,6 +43,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="audio/*" />
                 <data android:mimeType="video/*" />
+                <data android:mimeType="image/*" />
                 <data android:mimeType="application/ogg" />
             </intent-filter>
         </activity>

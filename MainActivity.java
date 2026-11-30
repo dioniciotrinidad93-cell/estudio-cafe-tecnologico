@@ -2,6 +2,7 @@ package com.cafetecnologico.estudio;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -61,7 +62,7 @@ import java.util.function.IntSupplier;
 import java.util.function.LongConsumer;
 
 /**
- * Estudio Café Tecnológico, versión 0.8.
+ * Estudio Café Tecnológico, versión 0.9.
  * Interfaz hecha por código, pensada para lectores de pantalla (TalkBack, Jieshuo, Prudence):
  * solo botones y textos claros, sin iconos ni gestos de arrastrar.
  *
@@ -73,7 +74,11 @@ import java.util.function.LongConsumer;
  * teléfono, convertir un video en audio, cambiar la voz de un audio con efectos y ecualizador, y
  * transcribir audios a texto. Desde la versión 0.8 las imágenes se eligen de Fotos o de Archivos, el
  * foco del lector de pantalla se queda donde estaba al cambiar una opción, el trabajo de video se
- * guarda solo y hay un modo ligero para crear videos en teléfonos con poca memoria. Cada una puede usarse con el asistente (pasos guiados y voz del
+ * guarda solo y hay un modo ligero para crear videos en teléfonos con poca memoria. Desde la
+ * versión 0.9 el modo ligero puede elegirse solo según la memoria del teléfono, hay armonía (una
+ * segunda voz en otro tono), filtros de color, viñeta y más transiciones visuales, un proyecto
+ * guardado puede usarse como plantilla para cambiar sus imágenes, y las fotos también se pueden
+ * recibir con Compartir. Cada una puede usarse con el asistente (pasos guiados y voz del
  * teléfono) o en modo manual. El botón Más opciones, arriba a la derecha, trae Salir.
  */
 public class MainActivity extends Activity {
@@ -267,6 +272,12 @@ public class MainActivity extends Activity {
     private int focoIndice = -1;
     private int focoScroll = 0;
 
+    // Estado de la versión 0.9
+    /** Si es verdadero, la aplicación elige el modo de procesamiento según la memoria del teléfono. */
+    private boolean vdLigeroAuto = true;
+    private int vdFiltro = 0; // filtro de color de todas las imágenes, ver Video.NOMBRES_FILTRO
+    private int vdVineta = 0; // viñeta que oscurece los bordes, ver Video.NOMBRES_VINETA
+
     // Convertir un video en audio (sugerencia de Leo, de México)
     private Uri eaVideoUri;
     private String eaVideoNombre;
@@ -282,6 +293,8 @@ public class MainActivity extends Activity {
         setTitle("Estudio Café Tecnológico");
         prefs = getSharedPreferences("estudio", MODE_PRIVATE);
         vdLigero = entre(prefs.getInt("vd_ligero", 0), 0, Video.NOMBRES_LIGERO.length - 1);
+        // Quien ya eligió un modo a mano en la versión 0.8 lo conserva; los demás empiezan en automático.
+        vdLigeroAuto = prefs.getBoolean("vd_ligero_auto", !prefs.contains("vd_ligero"));
 
         scroll = new ScrollView(this);
         contenido = new LinearLayout(this);
@@ -480,7 +493,12 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Vuelve a bajar hasta donde estaba la pantalla y deja el foco en el mismo lugar. */
+    /**
+     * Vuelve a bajar hasta donde estaba la pantalla y deja el foco en el mismo lugar. TalkBack mueve
+     * el foco al principio de la ventana un instante después de que la pantalla cambia, así que el
+     * foco se vuelve a poner varias veces, hasta que se quede en su sitio. Si la persona ya movió el
+     * foco a otro elemento de la pantalla, no se le quita.
+     */
     private void restaurarFoco(final int indice, final int desplazamiento) {
         contenido.getViewTreeObserver().addOnGlobalLayoutListener(
                 new ViewTreeObserver.OnGlobalLayoutListener() {
@@ -492,14 +510,28 @@ public class MainActivity extends Activity {
                     }
                 });
         final int id = pantallaId;
-        contenido.postDelayed(() -> {
-            if (id != pantallaId) return;
-            int n = contenido.getChildCount();
-            if (n == 0) return;
-            View v = contenido.getChildAt(Math.min(indice, n - 1));
-            v.requestFocus();
-            v.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
-        }, 150);
+        final long[] esperas = {100, 250, 500, 900, 1500};
+        final int[] vez = {0};
+        final Runnable poner = new Runnable() {
+            @Override
+            public void run() {
+                if (id != pantallaId) return;
+                int n = contenido.getChildCount();
+                if (n == 0) return;
+                int d = Math.min(indice, n - 1);
+                View destino = contenido.getChildAt(d);
+                for (int i = 1; i < n; i++) {
+                    if (i != d && contenido.getChildAt(i).isAccessibilityFocused()) return;
+                }
+                if (!destino.isAccessibilityFocused()) {
+                    destino.requestFocus();
+                    destino.performAccessibilityAction(
+                            AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+                }
+                if (++vez[0] < esperas.length) contenido.postDelayed(this, esperas[vez[0]]);
+            }
+        };
+        contenido.postDelayed(poner, esperas[0]);
     }
 
     private TextView texto(String s) {
@@ -1114,8 +1146,9 @@ public class MainActivity extends Activity {
         texto("Estudio Café Tecnológico, versión " + versionName() + ".");
         texto("Aplicación gratuita y de código abierto, con licencia MIT, creada por "
                 + "Café Tecnológico para que editar audio y video sea accesible con lector de pantalla.");
-        texto("Consejo: en el administrador de archivos de tu teléfono, selecciona un audio o un "
-                + "video, toca Compartir y elige Estudio Café Tecnológico para abrirlo directo aquí.");
+        texto("Consejo: en el administrador de archivos o en la galería de tu teléfono, selecciona "
+                + "un audio, un video o varias fotos, toca Compartir y elige Estudio Café Tecnológico "
+                + "para abrirlos directo aquí.");
         boton("Ver el código en GitHub", () -> abrir(URL_REPO));
         boton("Volver al menú", this::mostrarMenu);
     }
@@ -1282,11 +1315,14 @@ public class MainActivity extends Activity {
         } catch (Exception ignorada) {
             // se usa el tipo del intento
         }
-        if (tipo != null && (tipo.startsWith("image/") || tipo.startsWith("text/")
-                || "application/pdf".equals(tipo))) {
+        if (tipo != null && tipo.startsWith("image/")) {
+            imagenesCompartidas(uris);
+            return;
+        }
+        if (tipo != null && (tipo.startsWith("text/") || "application/pdf".equals(tipo))) {
             nuevaPantalla("Archivo no compatible", this::mostrarMenu);
-            String t = "Recibí " + nombre + ", pero no es un audio ni un video. Comparte un archivo "
-                    + "de audio o de video.";
+            String t = "Recibí " + nombre + ", pero no es un audio, un video ni una imagen. Comparte "
+                    + "un archivo de audio, de video o una imagen.";
             texto(t);
             guia(t);
             boton("Ir al menú", this::mostrarMenu);
@@ -1303,6 +1339,44 @@ public class MainActivity extends Activity {
                     }
                 },
                 () -> menuCompartido(u, nombre, info[0], muchos), this::mostrarMenu);
+    }
+
+    /** Atiende fotos o imágenes que otra aplicación compartió con Estudio: se usan en un video. */
+    private void imagenesCompartidas(final List<Uri> uris) {
+        for (Uri u : uris) {
+            try {
+                getContentResolver().takePersistableUriPermission(u,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignorada) {
+                // no todos los proveedores lo permiten; basta con el permiso temporal
+            }
+        }
+        final Runnable seguir = () -> {
+            if (!asistente()) vdManual();
+            else if (vdAudioPcm == null) vdPasoAudio();
+            else vdPasoImagenes();
+        };
+        final int antes = vdImagenes.size();
+        if (antes == 0) {
+            vdAgregar(uris, seguir);
+            return;
+        }
+        final int n = uris.size();
+        nuevaPantalla("Imágenes recibidas", this::mostrarMenu);
+        String t = "Recibí " + n + (n == 1 ? " imagen" : " imágenes") + ". Ya tienes " + antes
+                + (antes == 1 ? " imagen" : " imágenes") + " en el video que estás preparando. "
+                + "¿Qué hago con las nuevas?";
+        texto(t);
+        guia(t);
+        boton("Agregarlas a ese video", () -> vdAgregar(uris, seguir));
+        boton("Empezar un video nuevo con estas imágenes", () -> {
+            vdImagenes.clear();
+            vdPersonal = false;
+            vdProyecto = "";
+            vdZoomGlobal = 0;
+            vdAgregar(uris, seguir);
+        });
+        boton("Volver al menú", this::mostrarMenu);
     }
 
     private void menuCompartido(final Uri u, final String nombre, final Video.Info info,
@@ -2128,18 +2202,78 @@ public class MainActivity extends Activity {
         boton("Volver a la lista", regreso);
     }
 
+    // ---------- Modo de procesamiento automático (versión 0.9) ----------
+
+    private static final String[] MODOS_CORTOS = {"normal", "ligero", "muy ligero"};
+
+    /** Mide la memoria: {total en MB, libre ahora en MB, memoria por aplicación en MB, poca (0 o 1)}. */
+    private long[] memoriaTelefono() {
+        long total = 0;
+        long libre = 0;
+        long app = 0;
+        boolean poca = false;
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(mi);
+            total = mi.totalMem >> 20;
+            libre = mi.availMem >> 20;
+            app = am.getMemoryClass();
+            poca = am.isLowRamDevice();
+        } catch (Throwable ignorada) {
+            // si no se puede medir, se usa el modo normal
+        }
+        return new long[] {total, libre, app, poca ? 1 : 0};
+    }
+
+    /**
+     * El modo que conviene a este teléfono: 0 normal, 1 ligero, 2 muy ligero. Un teléfono de 3 GB
+     * informa unos 2,7 a 3 GB, y uno de 4 GB unos 3,5 a 3,8, por eso los límites son 2,2 y 3,2.
+     */
+    private int modoRecomendado() {
+        long[] m = memoriaTelefono();
+        if (m[0] <= 0) return 0;
+        double gb = m[0] / 1024.0;
+        if (m[3] == 1 || gb < 2.2 || (m[2] > 0 && m[2] < 96)) return 2;
+        if (gb < 3.2 || (m[2] > 0 && m[2] < 160)) return 1;
+        return 0;
+    }
+
+    /** El modo con el que se crea el video: el elegido, o el recomendado si está en automático. */
+    private int vdModo() {
+        return vdLigeroAuto ? modoRecomendado() : vdLigero;
+    }
+
+    private String textoMemoria() {
+        long[] m = memoriaTelefono();
+        if (m[0] <= 0) {
+            return "No pude medir la memoria de tu teléfono, así que el modo automático usará el "
+                    + "modo normal.";
+        }
+        String gb = String.format(new Locale("es"), "%.1f", m[0] / 1024.0);
+        return "Tu teléfono tiene unos " + gb + " gigabytes de memoria. Para él recomiendo el modo "
+                + MODOS_CORTOS[modoRecomendado()] + ".";
+    }
+
     private void vdBloqueFormato() {
         ciclo("Tamaño del video", Video.NOMBRES_FORMATO, () -> vdFormato, v -> vdFormato = v);
         ciclo("Encuadre de las imágenes", Video.NOMBRES_ENCUADRE, () -> vdEncuadre,
                 v -> vdEncuadre = v);
         texto("Si tu teléfono se pone lento, se calienta o la aplicación se cierra al crear el "
-                + "video, prueba un modo ligero: baja el tamaño del video y los cuadros por "
+                + "video, usa un modo ligero: baja el tamaño del video y los cuadros por "
                 + "segundo de los movimientos, así se crea más rápido y gasta menos memoria, a "
-                + "cambio de menos calidad. El modo normal da la mejor calidad. Lo que elijas se "
-                + "queda para los próximos videos.");
-        ciclo("Modo de procesamiento", Video.NOMBRES_LIGERO, () -> vdLigero, v -> {
-            vdLigero = v;
-            prefs.edit().putInt("vd_ligero", v).apply();
+                + "cambio de menos calidad. El modo normal da la mejor calidad. En modo automático "
+                + "la aplicación mide la memoria de tu teléfono y elige el modo por ti. Lo que "
+                + "elijas se queda para los próximos videos.");
+        texto(textoMemoria());
+        final String[] modos = new String[Video.NOMBRES_LIGERO.length + 1];
+        modos[0] = "Automático: en tu teléfono usará el modo " + MODOS_CORTOS[modoRecomendado()];
+        System.arraycopy(Video.NOMBRES_LIGERO, 0, modos, 1, Video.NOMBRES_LIGERO.length);
+        ciclo("Modo de procesamiento", modos, () -> vdLigeroAuto ? 0 : vdLigero + 1, v -> {
+            vdLigeroAuto = v == 0;
+            if (v > 0) vdLigero = v - 1;
+            prefs.edit().putBoolean("vd_ligero_auto", vdLigeroAuto).putInt("vd_ligero", vdLigero)
+                    .apply();
         });
     }
 
@@ -2198,8 +2332,8 @@ public class MainActivity extends Activity {
             }
         }
         encabezado("Transición visual");
-        texto("Un efecto que acompaña el cambio de una imagen a otra: fundido, deslizamiento o "
-                + "cortina. Empieza en el momento exacto del cambio, igual que el sonido de "
+        texto("Un efecto que acompaña el cambio de una imagen a otra: fundido, deslizamiento, "
+                + "cortina, persianas, círculo o zoom. Empieza en el momento exacto del cambio, igual que el sonido de "
                 + "transición y el destello, y dura como máximo la mitad de lo que dura la imagen "
                 + "nueva. Se aplica a todos los cambios. Es opcional. El video tarda más en "
                 + "crearse. La duración solo se usa si eliges una transición.");
@@ -2210,6 +2344,13 @@ public class MainActivity extends Activity {
         if (vdImagenes.size() < 2) {
             texto("Con una sola imagen no hay cambios, así que la transición no se verá.");
         }
+        encabezado("Filtro de color y viñeta");
+        texto("Cambian el aspecto de todas las imágenes: un filtro de color, como blanco y negro, "
+                + "sepia, cálido o frío, y una viñeta que oscurece los bordes para centrar la "
+                + "mirada. Son opcionales y casi no hacen más lento el video. Se notan sobre todo "
+                + "al verlo: si puedes, pide a alguien que lo mire y te diga cómo quedó.");
+        ciclo("Filtro de color", Video.NOMBRES_FILTRO, () -> vdFiltro, v -> vdFiltro = v);
+        ciclo("Viñeta en los bordes", Video.NOMBRES_VINETA, () -> vdVineta, v -> vdVineta = v);
         encabezado("Destello de luz");
         texto("Un destello blanco muy breve que ilumina la imagen nueva cada vez que cambia, como el "
                 + "flash de una cámara. Combina muy bien con el sonido de flash de cámara. Es opcional. "
@@ -2226,9 +2367,12 @@ public class MainActivity extends Activity {
         int n = vdImagenes.size();
         String t = "Se creará un video de " + textoDuracion(Math.round(vdTotalSeg())) + " con " + n
                 + (n == 1 ? " imagen" : " imágenes") + ". Puede tardar varios minutos si el audio es largo.";
-        int[] tam = Video.tamano(vdFormato, vdLigero);
+        final int modo = vdModo();
+        int[] tam = Video.tamano(vdFormato, modo);
         t += " El video medirá " + tam[0] + " por " + tam[1] + " píxeles"
-                + (vdLigero == 1 ? ", en modo ligero" : (vdLigero == 2 ? ", en modo muy ligero" : ""))
+                + (modo == 1 ? ", en modo ligero" : (modo == 2 ? ", en modo muy ligero" : ""))
+                + (vdLigeroAuto && modo > 0
+                ? ", elegido por la aplicación según la memoria de tu teléfono" : "")
                 + ".";
         if (Video.hayZoom(vdImagenes)) {
             t += " Como hay zoom, el video se crea cuadro por cuadro con la mejor calidad y tarda "
@@ -2256,7 +2400,10 @@ public class MainActivity extends Activity {
                 + AUTOGUARDADO + ", cada vez que cambias de pantalla o sales de la aplicación, y "
                 + "puedes recuperarlo desde el menú principal. Consejo: las imágenes que eliges "
                 + "desde Fotos pueden dejar de estar disponibles cuando se cierra la aplicación; "
-                + "para que un proyecto siempre las encuentre, elígelas desde Archivos.");
+                + "para que un proyecto siempre las encuentre, elígelas desde Archivos. Un "
+                + "proyecto guardado también sirve de plantilla: en Proyectos de video guardados, "
+                + "ábrelo y elige Usar como plantilla para cambiar sus imágenes y conservar todo lo "
+                + "demás.");
         final EditText nombre = campoNombre("Nombre del proyecto",
                 vdProyecto.isEmpty() ? "Mi proyecto de video" : vdProyecto);
         final TextView estado = texto("");
@@ -2287,7 +2434,9 @@ public class MainActivity extends Activity {
         final int flash = vdFlash;
         final int transVis = vdTransVis;
         final int transVisDur = vdTransVisDur;
-        final int ligero = vdLigero;
+        final int ligero = vdModo();
+        final int filtro = vdFiltro;
+        final int vineta = vdVineta;
         final boolean trans = vdTrans && imagenes.size() > 1;
         final int tipo = vdTransTipo;
         final int vol = vdTransVol;
@@ -2315,7 +2464,8 @@ public class MainActivity extends Activity {
                         }
                         Audio.pcmAM4a(origen, m4a, escalar(p, trans ? 4 : 0, 8), c);
                         Video.crear(this, imagenes, dur, m4a, total, formato, encuadre, flash,
-                                transVis, transVisDur, ligero, fin, solo, escalar(p, 8, 98), c);
+                                transVis, transVisDur, ligero, filtro, vineta, fin, solo,
+                                escalar(p, 8, 98), c);
                         resultado[0] = Audio.guardar(this, fin, nombre, "video/mp4", true);
                         p.porcentaje(100);
                     } finally {
@@ -2354,7 +2504,7 @@ public class MainActivity extends Activity {
         String t = "Vamos a crear un video con tu audio y una o varias imágenes. Te guiaré paso a "
                 + "paso: elegir el audio, elegir las imágenes (y describirlas si quieres), el tamaño "
                 + "y el encuadre, cuánto dura cada imagen, el zoom, el sonido y la transición "
-                + "visual entre imágenes, el destello de luz, y exportar el video. El texto sobre "
+                + "visual entre imágenes, el filtro de color, el destello de luz, y exportar el video. El texto sobre "
                 + "las imágenes, con su animación, se pone al tocar cada imagen de la lista.";
         texto(t);
         guia(t);
@@ -2406,16 +2556,17 @@ public class MainActivity extends Activity {
         texto(t);
         guia(t);
         vdBloqueDuracion(this::vdPasoDuracion);
-        boton("Siguiente: zoom, transiciones y destello", this::vdPasoEfectos);
+        boton("Siguiente: zoom, transiciones, filtros y destello", this::vdPasoEfectos);
         boton("Atrás", this::vdPasoFormato);
     }
 
     private void vdPasoEfectos() {
-        nuevaPantalla("Paso 5: zoom, transiciones y destello", this::vdPasoDuracion);
+        nuevaPantalla("Paso 5: zoom, transiciones, filtros y destello", this::vdPasoDuracion);
         String t = "Adornos opcionales. El zoom da movimiento a las imágenes. El sonido de "
                 + "transición marca el momento exacto en que pasa de una imagen a la siguiente. La "
                 + "transición visual, como un fundido o un deslizamiento, hace que el cambio se vea "
-                + "suave. El destello ilumina un instante la imagen nueva.";
+                + "suave. El filtro de color y la viñeta cambian el aspecto de todas las "
+                + "imágenes. El destello ilumina un instante la imagen nueva.";
         texto(t);
         guia(t);
         vdBloqueEfectos(this::vdPasoEfectos);
@@ -2890,11 +3041,25 @@ public class MainActivity extends Activity {
         }, atras);
     }
 
+    /** El orden en que se muestran los efectos: la armonía va junto al dúo y antes del ecualizador. */
+    private static int[] ordenEfectos() {
+        int n = Efectos.NOMBRES.length;
+        int[] o = new int[n];
+        int k = 0;
+        for (int i = 0; i < Efectos.EQ0; i++) o[k++] = i;
+        for (int i = Efectos.ARMONIA_AGUDA; i < n; i++) o[k++] = i;
+        for (int i = Efectos.EQ0; i < Efectos.ARMONIA_AGUDA; i++) o[k++] = i;
+        return o;
+    }
+
     private void vzBloqueEfecto(final Runnable refrescar) {
         texto("Efecto elegido: " + Efectos.NOMBRES[vzEfecto] + ". " + Efectos.DESCRIPCIONES[vzEfecto]);
-        for (int i = 0; i < Efectos.NOMBRES.length; i++) {
-            final int idx = i;
-            if (i == 0) encabezado("Efectos de voz");
+        final int[] orden = ordenEfectos();
+        for (int pos = 0; pos < orden.length; pos++) {
+            final int idx = orden[pos];
+            final int i = idx;
+            if (pos == 0) encabezado("Efectos de voz");
+            if (i == Efectos.ARMONIA_AGUDA) encabezado("Armonía: una segunda voz");
             if (i == Efectos.EQ0) encabezado("Ecualizador con presets");
             boton(Efectos.NOMBRES[i] + (i == vzEfecto ? ". Elegido." : ""), () -> {
                 vzEfecto = idx;
@@ -3027,7 +3192,8 @@ public class MainActivity extends Activity {
     private void vzInicio() {
         nuevaPantalla("Cambiar la voz con efectos", this::mostrarMenu);
         String t = "Vamos a cambiar la voz de un audio con un efecto: ardilla, gigante, robot, eco, "
-                + "cueva, teléfono antiguo o dúo, que hace sonar la voz doble. También hay un "
+                + "cueva, teléfono antiguo, dúo, que hace sonar la voz doble, o armonía, que suma "
+                + "una segunda voz en otro tono, más aguda o más grave. También hay un "
                 + "ecualizador con presets para dar más claridad, más graves, más agudos o quitar el "
                 + "retumbo. Te guiaré paso a paso: el audio, el efecto, la intensidad con una vista "
                 + "previa, y por último guardar.";
@@ -4408,9 +4574,14 @@ public class MainActivity extends Activity {
                     + "toca.");
         }
         texto("Abrir el proyecto recupera el audio, las imágenes, el orden, las duraciones, el zoom, "
-                + "el sonido de transición, el destello, el texto de cada imagen con su fuente y sus "
-                + "colores, el formato y las descripciones.");
+                + "el sonido de transición, la transición visual, el filtro de color, la viñeta, el "
+                + "destello, el texto de cada imagen con su fuente y sus colores, el formato y las "
+                + "descripciones.");
         boton("Abrir este proyecto", () -> abrirProyecto(nombre));
+        texto("O úsalo como plantilla: cambias las imágenes por otras y se conserva todo lo demás, "
+                + "como el orden, las duraciones, el zoom, el texto con su estilo y las transiciones. "
+                + "El proyecto original no se modifica.");
+        boton("Usar como plantilla: cambiar las imágenes", () -> abrirProyecto(nombre, true));
         boton("Borrar este proyecto", () -> confirmarBorrarProyecto(nombre));
         boton("Volver a la lista", this::mostrarProyectos);
     }
@@ -4450,6 +4621,9 @@ public class MainActivity extends Activity {
         j.put("transVis", vdTransVis);
         j.put("transVisDur", vdTransVisDur);
         j.put("ligero", vdLigero);
+        j.put("ligeroAuto", vdLigeroAuto);
+        j.put("filtro", vdFiltro);
+        j.put("vineta", vdVineta);
         j.put("nombreSalida", vdNombreSalida);
         JSONArray a = new JSONArray();
         for (Video.Imagen im : new ArrayList<>(vdImagenes)) {
@@ -4540,6 +4714,14 @@ public class MainActivity extends Activity {
     }
 
     private void abrirProyecto(final String nombre) {
+        abrirProyecto(nombre, false);
+    }
+
+    /**
+     * Abre un proyecto guardado. Como plantilla también se conservan las imágenes que ya no están
+     * disponibles, para poder cambiarlas por otras, y el video nuevo no sobrescribe el proyecto.
+     */
+    private void abrirProyecto(final String nombre, final boolean comoPlantilla) {
         final int[] faltan = {0};
         try {
             JSONObject j = Proyectos.cargar(this, nombre);
@@ -4550,7 +4732,7 @@ public class MainActivity extends Activity {
                 Uri u = Uri.parse(o.getString("uri"));
                 if (!legible(u)) {
                     faltan[0]++;
-                    continue;
+                    if (!comoPlantilla) continue;
                 }
                 Video.Imagen im = new Video.Imagen();
                 im.uri = u;
@@ -4588,8 +4770,16 @@ public class MainActivity extends Activity {
             vdTransVisDur = entre(j.optInt("transVisDur", 1), 0,
                     Video.NOMBRES_DURACION_TRANSICION.length - 1);
             vdLigero = entre(j.optInt("ligero", vdLigero), 0, Video.NOMBRES_LIGERO.length - 1);
-            vdNombreSalida = j.optString("nombreSalida", "Video con audio");
-            vdProyecto = AUTOGUARDADO.equals(nombre) ? "" : nombre;
+            if (j.has("ligeroAuto")) {
+                vdLigeroAuto = j.optBoolean("ligeroAuto", vdLigeroAuto);
+            } else if (vdLigero > 0) {
+                vdLigeroAuto = false; // un proyecto de la versión 0.8 con un modo ligero elegido
+            }
+            vdFiltro = entre(j.optInt("filtro", 0), 0, Video.NOMBRES_FILTRO.length - 1);
+            vdVineta = entre(j.optInt("vineta", 0), 0, Video.NOMBRES_VINETA.length - 1);
+            vdNombreSalida = comoPlantilla ? "Video con audio"
+                    : j.optString("nombreSalida", "Video con audio");
+            vdProyecto = (comoPlantilla || AUTOGUARDADO.equals(nombre)) ? "" : nombre;
             vdAudioPcm = null;
             final String audioTxt = j.optString("audioUri", "");
             final String audioNombre = j.optString("audioNombre", "audio");
@@ -4603,15 +4793,131 @@ public class MainActivity extends Activity {
                 prepararAudio(audioUri, audioNombre, pcm, marcos -> {
                     vdFijarAudio(audioNombre, pcm, marcos);
                     vdFragmentoDeProyecto(fragIni, fragFin,
-                            () -> proyectoAbierto(nombre, faltan[0], false));
+                            () -> alAbrirProyecto(nombre, comoPlantilla, faltan[0], false));
                 }, this::mostrarMenu);
             } else {
                 vdAudioUri = null;
-                proyectoAbierto(nombre, faltan[0], true);
+                alAbrirProyecto(nombre, comoPlantilla, faltan[0], true);
             }
         } catch (Exception e) {
             aviso("No pude abrir el proyecto. " + textoError(e));
         }
+    }
+
+    private void alAbrirProyecto(String nombre, boolean comoPlantilla, int faltan, boolean sinAudio) {
+        if (comoPlantilla) plantillaPantalla(nombre);
+        else proyectoAbierto(nombre, faltan, sinAudio);
+    }
+
+    // ----- Plantillas: un proyecto guardado con otras imágenes -----
+    // Idea de una persona de la comunidad que se identifica con una carita sonriente.
+
+    private String resumenImagenPlantilla(int i, Video.Imagen im) {
+        StringBuilder t = new StringBuilder("Imagen " + (i + 1) + " de " + vdImagenes.size() + ": "
+                + im.nombre + ".");
+        if (!legible(im.uri)) t.append(" Este archivo ya no está disponible: cámbiala por otra.");
+        String r = im.rotulo == null ? "" : im.rotulo.trim();
+        if (!r.isEmpty()) {
+            if (r.length() > 60) r = r.substring(0, 60) + "...";
+            t.append(" Texto: ").append(r).append(".");
+        }
+        if (im.zoom == 1) t.append(" Zoom: acercar.");
+        else if (im.zoom == 2) t.append(" Zoom: alejar.");
+        if (vdPersonal) {
+            int s = vdSegDe(i);
+            t.append(" Dura ").append(s).append(s == 1 ? " segundo." : " segundos.");
+        }
+        t.append(" Toca para cambiarla por otra.");
+        return t.toString();
+    }
+
+    private void plantillaPantalla(final String nombre) {
+        nuevaPantalla("Plantilla " + nombre, () -> mostrarProyecto(nombre));
+        final Runnable aqui = () -> plantillaPantalla(nombre);
+        final int n = vdImagenes.size();
+        int faltan = 0;
+        for (Video.Imagen im : vdImagenes) {
+            if (!legible(im.uri)) faltan++;
+        }
+        String t = "Plantilla " + nombre + ": " + n + (n == 1 ? " imagen." : " imágenes.")
+                + " Cambia las imágenes por otras. Se conservan el audio, el orden, las duraciones, "
+                + "el zoom, el texto con su estilo y su animación, los sonidos, las transiciones, "
+                + "los filtros y el formato. La plantilla original no se modifica.";
+        if (vdAudioPcm == null) {
+            t += " El audio de la plantilla ya no está disponible: lo elegirás en el siguiente paso.";
+        }
+        texto(t);
+        guia(t);
+        if (n == 0) {
+            texto("Esta plantilla no tiene imágenes.");
+            boton("Volver al proyecto", () -> mostrarProyecto(nombre));
+            return;
+        }
+        boton("Cambiar todas las imágenes, en orden", () ->
+                elegirOrigenImagenes(uris -> plantillaReemplazar(0, uris, aqui)));
+        texto("O cambia una sola imagen. Si eliges varias, reemplazan también las que siguen.");
+        for (int i = 0; i < n; i++) {
+            final int idx = i;
+            boton(resumenImagenPlantilla(i, vdImagenes.get(i)), () ->
+                    elegirOrigenImagenes(uris -> plantillaReemplazar(idx, uris, aqui)));
+        }
+        if (faltan > 0) {
+            texto("Todavía faltan " + faltan + (faltan == 1 ? " imagen" : " imágenes")
+                    + " por cambiar: sus archivos ya no están disponibles. Cámbialas para continuar.");
+        } else {
+            boton("Seguir: revisar el video y crearlo", () ->
+                    empezar(this::vdPasoAudio, this::vdManual));
+        }
+        boton("Volver al proyecto", () -> mostrarProyecto(nombre));
+    }
+
+    /** Cambia las imágenes de la plantilla a partir de la posición desde, y conserva sus ajustes. */
+    private void plantillaReemplazar(final int desde, List<Uri> uris, final Runnable luego) {
+        final int usar = Math.min(vdImagenes.size() - desde, uris.size());
+        final int sobran = uris.size() - usar;
+        if (usar <= 0) {
+            luego.run();
+            return;
+        }
+        final Video.Imagen[] nuevas = new Video.Imagen[usar];
+        for (int k = 0; k < usar; k++) {
+            Video.Imagen im = new Video.Imagen();
+            im.uri = uris.get(k);
+            im.nombre = nombreDe(im.uri);
+            nuevas[k] = im;
+        }
+        trabajar("Revisando las imágenes",
+                "Estoy comprobando el tamaño y el enfoque de cada imagen. Mantén la aplicación "
+                        + "abierta.",
+                (p, c) -> {
+                    for (int k = 0; k < nuevas.length; k++) {
+                        if (c.si()) throw new Audio.Cancelacion();
+                        Video.analizar(this, nuevas[k]);
+                        p.porcentaje((k + 1) * 100 / nuevas.length);
+                    }
+                },
+                () -> {
+                    for (int k = 0; k < usar; k++) {
+                        Video.Imagen viejo = vdImagenes.get(desde + k);
+                        Video.Imagen nueva = nuevas[k];
+                        viejo.uri = nueva.uri;
+                        viejo.nombre = nueva.nombre;
+                        viejo.ancho = nueva.ancho;
+                        viejo.alto = nueva.alto;
+                        viejo.nitidez = nueva.nitidez;
+                        viejo.descripcion = "";
+                    }
+                    luego.run();
+                    String m = "Cambié " + usar + (usar == 1 ? " imagen." : " imágenes.");
+                    if (sobran > 0) {
+                        m += " Elegiste " + sobran + (sobran == 1 ? " imagen de más y no la usé"
+                                : " imágenes de más y no las usé")
+                                + ", porque la plantilla no tiene más lugares.";
+                    }
+                    aviso(m);
+                    guia(m);
+                },
+                luego);
     }
 
     private void proyectoAbierto(String nombre, int imagenesFaltan, boolean sinAudio) {
