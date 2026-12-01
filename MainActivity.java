@@ -66,7 +66,7 @@ import java.util.function.IntSupplier;
 import java.util.function.LongConsumer;
 
 /**
- * Estudio Café Tecnológico, versión 1.0.
+ * Estudio Café Tecnológico, versión 1.1.
  * Interfaz hecha por código, pensada para lectores de pantalla (TalkBack, Jieshuo, Prudence):
  * solo botones y textos claros, sin iconos ni gestos de arrastrar.
  *
@@ -85,7 +85,10 @@ import java.util.function.LongConsumer;
  * recibir con Compartir. Desde la versión 1.0 se puede describir una imagen con Gemini y hacerle
  * preguntas (escritas o por micrófono), se pueden poner efectos de sonido propios (Mis efectos) en
  * momentos exactos de un audio, se pueden crear efectos de sonido con ElevenLabs, unir videos
- * del teléfono, y hay un comando de voz que abre el administrador de archivos del teléfono. Cada una puede usarse con el asistente (pasos guiados y voz del
+ * del teléfono, y hay un comando de voz que abre el administrador de archivos del teléfono. Desde la
+ * versión 1.1 se pueden recortar audios por tiempo (conservar un tramo o quitarlo), unir audios y
+ * cambiar la velocidad de un audio conservando el tono, y el comando de voz usa Gemini como respaldo
+ * cuando no entiende lo que se dice. Cada una puede usarse con el asistente (pasos guiados y voz del
  * teléfono) o en modo manual. El botón Más opciones, arriba a la derecha, trae Salir.
  */
 public class MainActivity extends Activity {
@@ -873,7 +876,8 @@ public class MainActivity extends Activity {
             return;
         }
         if (alSeleccionar == null && resultado == RESULT_OK && pedido >= PEDIDO_VOZ
-                && pedido <= PEDIDO_FOTOS) {
+                && (pedido <= PEDIDO_FOTOS
+                || (pedido >= PEDIDO_RECORTE && pedido <= PEDIDO_VELOCIDAD))) {
             aviso("La aplicación se reinició mientras elegías el archivo. Vuelve a elegirlo, por favor.");
             return;
         }
@@ -1112,6 +1116,9 @@ public class MainActivity extends Activity {
         boton("Unir videos del teléfono", () -> entrar(this::uvInicio, this::uvManual));
         boton("Cambiar la voz de un audio con efectos y ecualizador", () ->
                 entrar(this::vzInicio, this::vzManual));
+        boton("Recortar un audio por tiempo", () -> entrar(this::rcInicio, this::rcManual));
+        boton("Unir audios en uno solo", () -> entrar(this::uaInicio, this::uaManual));
+        boton("Cambiar la velocidad de un audio", () -> entrar(this::vvInicio, this::vvManual));
         boton("Transcribir un audio a texto", () -> entrar(this::trInicio, this::trManual));
         boton("Proyectos de video guardados", this::mostrarProyectos);
         boton("Comando de voz: abrir archivos y más", this::mostrarComandos);
@@ -1453,6 +1460,15 @@ public class MainActivity extends Activity {
         boton("Cambiarle la voz con efectos", () ->
                 vzCargar(u, nombre, () -> empezar(this::vzPasoEfecto, this::vzManual),
                         this::mostrarMenu));
+        boton("Recortarlo por tiempo", () ->
+                rcCargar(u, nombre, () -> empezar(this::rcPasoTramo, this::rcManual),
+                        this::mostrarMenu));
+        boton("Cambiarle la velocidad", () ->
+                vvCargar(u, nombre, () -> empezar(this::vvPasoVelocidad, this::vvManual),
+                        this::mostrarMenu));
+        boton("Unirlo con otros audios", () ->
+                uaAgregar(Collections.singletonList(u),
+                        () -> empezar(this::uaPasoAudios, this::uaManual)));
         boton("Transcribirlo a texto", () ->
                 trCargar(u, nombre, () -> empezar(this::trPasoOpciones, this::trManual),
                         this::mostrarMenu));
@@ -4890,9 +4906,12 @@ public class MainActivity extends Activity {
         "Acerca de: datos de la aplicación.",
         "Menú: vuelve al menú principal.",
         "Salir: cierra la aplicación.",
-        "Unir: une varios videos del teléfono en uno solo.",
+        "Unir videos: une varios videos del teléfono en uno solo.",
         "ElevenLabs o generar un efecto: crea un efecto de sonido a partir de una descripción.",
-        "Mis efectos o efectos de sonido: pone tus efectos de sonido en momentos exactos de un audio."
+        "Mis efectos o efectos de sonido: pone tus efectos de sonido en momentos exactos de un audio.",
+        "Recortar un audio: conserva solo un tramo de un audio, o quita un tramo, por tiempo.",
+        "Unir audios: une dos o más audios en uno solo.",
+        "Velocidad: cambia la velocidad de un audio, más rápido o más lento."
     };
 
     /** Palabras que activan cada comando, sin acentos ni mayúsculas. El primero que coincide gana. */
@@ -4936,43 +4955,36 @@ public class MainActivity extends Activity {
     private void mostrarComandos() {
         nuevaPantalla("Comando de voz", this::mostrarMenu);
         String t = "Di o escribe lo que quieres hacer. Por ejemplo: abrir archivos, grabar, mezclar, "
-                + "crear un video, transcribir o describir una imagen. Con abrir archivos se abre el "
-                + "administrador de archivos del teléfono para que elijas un audio o un video, y "
-                + "después eliges qué hacer con él.";
+                + "recortar un audio, unir audios, cambiar la velocidad, crear un video, transcribir "
+                + "o describir una imagen. Con abrir archivos se abre el administrador de archivos "
+                + "del teléfono para que elijas un audio o un video, y después eliges qué hacer con "
+                + "él. Si no uso las palabras exactas, con tu clave de Gemini puedo interpretar lo "
+                + "que dices.";
         texto(t);
         guia(t);
         boton("Hablar un comando", () ->
                 dictar("Di un comando, por ejemplo: abrir archivos", "es-MX", this::cvEntender));
         final EditText campo = campoNombre("O escribe el comando", "");
         boton("Ejecutar el comando escrito", () -> cvEntender(campo.getText().toString()));
+        casilla("Si no entiendo el comando, interpretarlo con Gemini (se envía a Google el texto "
+                + "de lo que dices)", cvGemini() == 1, m ->
+                prefs.edit().putInt("cv_gemini", m ? 1 : 2).apply());
         encabezado("Comandos que entiendo");
         for (String a : CV_AYUDA) texto(a);
         boton("Volver al menú", this::mostrarMenu);
     }
 
     private void cvEntender(String dicho) {
-        String n = normalizar(dicho == null ? "" : dicho);
-        if (!n.isEmpty()) {
-            for (int i = 0; i < CV_CLAVES.length; i++) {
-                for (String k : CV_CLAVES[i]) {
-                    if (n.contains(k)) {
-                        cvEjecutar(i);
-                        return;
-                    }
-                }
-            }
+        String texto = dicho == null ? "" : dicho;
+        String n = normalizar(texto);
+        int i = n.isEmpty() ? -1 : cvBuscar(n);
+        if (i >= 0) {
+            cvEjecutar(i);
+        } else if (i == CV_RECORTE_VIDEO || i == CV_VELOCIDAD_VIDEO) {
+            cvVideoNoDisponible(i);
+        } else {
+            cvNoEntendido(texto, n);
         }
-        nuevaPantalla("No entendí el comando", this::mostrarComandos);
-        String t = n.isEmpty() ? "No escuché ningún comando."
-                : "Escuché: " + dicho.trim() + ". No sé qué hacer con eso.";
-        t += " Prueba con abrir archivos, grabar, mezclar, crear un video, transcribir o describir "
-                + "una imagen.";
-        texto(t);
-        guia(t);
-        boton("Hablar otro comando", () ->
-                dictar("Di un comando, por ejemplo: abrir archivos", "es-MX", this::cvEntender));
-        boton("Ver todos los comandos", this::mostrarComandos);
-        boton("Volver al menú", this::mostrarMenu);
     }
 
     private void cvEjecutar(int i) {
@@ -5036,6 +5048,15 @@ public class MainActivity extends Activity {
                 break;
             case 20:
                 entrar(this::efInicio, this::efManual);
+                break;
+            case 21:
+                entrar(this::rcInicio, this::rcManual);
+                break;
+            case 22:
+                entrar(this::uaInicio, this::uaManual);
+                break;
+            case 23:
+                entrar(this::vvInicio, this::vvManual);
                 break;
             default:
                 pedirSalir();
@@ -6463,5 +6484,1167 @@ public class MainActivity extends Activity {
             texto("Tu aplicación está al día. Versión " + versionName() + ".");
         }
         boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // VERSIÓN 1.1: RECORTAR AUDIOS, UNIR AUDIOS Y CAMBIAR LA VELOCIDAD
+    // =====================================================================
+
+    private static final int PEDIDO_RECORTE = 13;
+    private static final int PEDIDO_UNIR_AUDIOS = 14;
+    private static final int PEDIDO_VELOCIDAD = 15;
+
+    /** Reproduce unos segundos de un audio de trabajo y avisa en estado cómo va. */
+    private void escucharPcm(final File pcm, final long desdeMarco, final int segundos,
+            final TextView estado, final String escuchando, final String terminado) {
+        detenerVista();
+        if (tts != null) tts.stop();
+        final int id = pantallaId;
+        estado.setText("Preparando el audio para escucharlo.");
+        new Thread(() -> {
+            short[] datos = null;
+            String error = null;
+            try {
+                datos = Audio.tramo(pcm, desdeMarco, segundos);
+            } catch (Throwable e) {
+                error = textoError(e);
+            }
+            final short[] d = datos;
+            final String falla = error;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                if (falla != null) {
+                    estado.setText(falla);
+                    return;
+                }
+                estado.setText(escuchando);
+                reproducir(d, () -> {
+                    if (id != pantallaId) return;
+                    estado.setText(terminado);
+                });
+            });
+        }).start();
+    }
+
+    // =====================================================================
+    // RECORTAR UN AUDIO POR TIEMPO
+    // =====================================================================
+
+    private String rcNombre;
+    private File rcOrig; // el audio entero, tal como se leyó; no se cambia
+    private long rcOrigMarcos;
+    private File rcPcm; // el audio con el corte aplicado
+    private long rcMarcos;
+    private boolean rcAplicado = false;
+    private int rcModo = 0; // 0 conservar solo un tramo, 1 quitar un tramo
+    private int rcFormato = 0;
+    private String rcNombreSalida = "Audio recortado";
+    private final Frag rcFrag = new Frag();
+
+    private void rcCargar(final Uri u, final String nombre, final Runnable alTerminar,
+            final Runnable atras) {
+        final File pcm = cache("recorte_orig.pcm");
+        prepararAudio(u, nombre, pcm, marcos -> {
+            rcNombre = nombre;
+            rcOrig = pcm;
+            rcOrigMarcos = marcos;
+            rcPcm = pcm;
+            rcMarcos = marcos;
+            rcAplicado = false;
+            rcModo = 0;
+            rcFrag.nuevo(pcm, marcos);
+            String base = sinExtension(nombre);
+            rcNombreSalida = base.isEmpty() ? "Audio recortado" : base + " recortado";
+            alTerminar.run();
+        }, atras);
+    }
+
+    private void rcBloqueAudio(final Runnable refrescar) {
+        boolean hay = rcOrig != null;
+        if (hay) {
+            texto("Audio: " + rcNombre + ". Dura " + duracion(rcOrigMarcos) + ".");
+        } else {
+            texto("Todavía no elegiste el audio.");
+        }
+        boton(hay ? "Cambiar el audio" : "Elegir el audio", () ->
+                elegirArchivo(PEDIDO_RECORTE, "audio/*", false, uris ->
+                        rcCargar(uris.get(0), nombreDe(uris.get(0)), refrescar, refrescar)));
+    }
+
+    private String rcTextoModo() {
+        if (rcModo == 0) {
+            return "Se conserva solo el tramo que marques, entre Desde y Hasta. Se quita lo que hay "
+                    + "antes y lo que hay después. Si dejas Hasta vacío, se conserva hasta el final.";
+        }
+        return "Se quita el tramo que marques, entre Desde y Hasta, y se unen lo que había antes y "
+                + "lo que había después. Sirve para quitar una tos, un error o una parte que "
+                + "sobra en medio.";
+    }
+
+    private String rcEstado() {
+        if (!rcAplicado) {
+            return "Todavía no aplicaste ningún corte. El audio dura " + duracion(rcOrigMarcos) + ".";
+        }
+        return "Corte aplicado. El audio ahora dura " + duracion(rcMarcos) + ". El original dura "
+                + duracion(rcOrigMarcos) + ".";
+    }
+
+    /**
+     * Lee los dos cuadros de tiempo del recorte. Devuelve {inicio, fin} en marcos, o null si hay algo
+     * mal, y en ese caso lo explica en estado. Acepta decimales, por ejemplo 0:12,5.
+     */
+    private long[] rcLeerTramo(String sDesde, String sHasta, TextView estado) {
+        double total = rcOrigMarcos / (double) Audio.HZ;
+        double desde = 0;
+        if (sDesde != null && !sDesde.trim().isEmpty()) {
+            desde = leerTiempo(sDesde);
+            if (desde < 0) {
+                estado.setText("No entendí el tiempo " + sDesde.trim() + ". Escríbelo como minutos y "
+                        + "segundos, por ejemplo 1:05, o con decimales, por ejemplo 0:12,5.");
+                return null;
+            }
+        }
+        double hasta = total;
+        if (sHasta != null && !sHasta.trim().isEmpty()) {
+            hasta = leerTiempo(sHasta);
+            if (hasta < 0) {
+                estado.setText("No entendí el tiempo " + sHasta.trim() + ". Escríbelo como minutos y "
+                        + "segundos, por ejemplo 1:35, o déjalo vacío para llegar al final.");
+                return null;
+            }
+        }
+        if (hasta > total) hasta = total;
+        if (desde >= total) {
+            estado.setText("El audio dura " + textoDuracion(Math.round(total)) + ", así que el tramo "
+                    + "no puede empezar en " + sDesde.trim() + ".");
+            return null;
+        }
+        if (hasta - desde < 0.05) {
+            estado.setText("El tramo tiene que durar al menos una veinteava de segundo. Revisa que "
+                    + "Hasta sea mayor que Desde.");
+            return null;
+        }
+        return new long[] {Math.round(desde * Audio.HZ), Math.round(hasta * Audio.HZ)};
+    }
+
+    private void rcBloqueTramo(final Runnable refrescar) {
+        if (rcOrig == null) return;
+        final TextView explica = texto(rcTextoModo());
+        ciclo("Qué hacer", new String[] {"Conservar solo un tramo", "Quitar un tramo"},
+                () -> rcModo, v -> {
+                    rcModo = v;
+                    explica.setText(rcTextoModo());
+                });
+        texto("Escribe los tiempos en minutos y segundos, por ejemplo 1:05. Para más precisión usa "
+                + "decimales: 0:12,5 son doce segundos y medio.");
+        final TextView estado = texto(rcEstado());
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        final EditText desde = campoNombre("Desde (minutos:segundos, vacío para el principio)",
+                rcFrag.textoIni);
+        final EditText hasta = campoNombre("Hasta (minutos:segundos, vacío para el final)",
+                rcFrag.textoFin);
+        boton("Escuchar el tramo marcado", () -> {
+            long[] r = rcLeerTramo(desde.getText().toString(), hasta.getText().toString(), estado);
+            if (r != null) fragEscuchar(rcFrag, estado, r[0], r[1], false);
+        });
+        boton("Escuchar el final del tramo marcado", () -> {
+            long[] r = rcLeerTramo(desde.getText().toString(), hasta.getText().toString(), estado);
+            if (r != null) fragEscuchar(rcFrag, estado, r[0], r[1], true);
+        });
+        boton("Escuchar cómo queda el empalme si quito el tramo", () -> {
+            final long[] r = rcLeerTramo(desde.getText().toString(), hasta.getText().toString(),
+                    estado);
+            if (r == null) return;
+            detenerVista();
+            if (tts != null) tts.stop();
+            final int id = pantallaId;
+            estado.setText("Preparando el empalme.");
+            new Thread(() -> {
+                short[] datos = null;
+                String error = null;
+                try {
+                    datos = Edicion.vistaEmpalme(rcOrig, r[0], r[1], 5);
+                } catch (Throwable e) {
+                    error = textoError(e);
+                }
+                final short[] d = datos;
+                final String falla = error;
+                runOnUiThread(() -> {
+                    if (id != pantallaId) return;
+                    if (falla != null) {
+                        estado.setText(falla);
+                        return;
+                    }
+                    estado.setText("Escuchando hasta 5 segundos de antes del corte y hasta 5 de "
+                            + "después, unidos.");
+                    reproducir(d, () -> {
+                        if (id != pantallaId) return;
+                        estado.setText("Terminó el empalme. Si no suena bien, cambia los tiempos.");
+                    });
+                });
+            }).start();
+        });
+        boton("Aplicar el corte", () -> {
+            long[] r = rcLeerTramo(desde.getText().toString(), hasta.getText().toString(), estado);
+            if (r == null) return;
+            rcFrag.textoIni = desde.getText().toString();
+            rcFrag.textoFin = hasta.getText().toString();
+            final long ini = r[0];
+            final long fin = r[1];
+            final boolean quitar = rcModo == 1;
+            if (!quitar && ini <= 0 && fin >= rcOrigMarcos) {
+                estado.setText("Ese tramo es todo el audio, así que no hay nada que recortar.");
+                return;
+            }
+            if (quitar && ini <= 0 && fin >= rcOrigMarcos) {
+                estado.setText("Ese tramo es todo el audio: si lo quito no quedaría nada.");
+                return;
+            }
+            final File destino = cache("recorte_res.pcm");
+            trabajar(quitar ? "Quitando el tramo" : "Recortando el audio",
+                    "Estoy cortando el audio. Mantén la aplicación abierta.",
+                    (p, c) -> {
+                        if (quitar) Edicion.quitarTramo(rcOrig, destino, ini, fin, p, c);
+                        else Audio.recortarPcm(rcOrig, destino, ini, fin, p, c);
+                    },
+                    () -> {
+                        rcPcm = destino;
+                        rcMarcos = destino.length() / Audio.BYTES_MARCO;
+                        rcAplicado = true;
+                        refrescar.run();
+                        String m = (quitar ? "Listo. Quité el tramo de " + formatoTiempo(ini) + " a "
+                                + formatoTiempo(fin) + "." : "Listo. Conservé el tramo de "
+                                + formatoTiempo(ini) + " a " + formatoTiempo(fin) + ".")
+                                + " El audio ahora dura " + duracion(rcMarcos) + ".";
+                        aviso(m);
+                        guia(m);
+                    }, refrescar);
+        });
+        if (rcAplicado) {
+            boton("Escuchar el principio del resultado", () ->
+                    escucharPcm(rcPcm, 0, 20, estado, "Escuchando el principio del resultado.",
+                            "Terminó. El resultado dura " + duracion(rcMarcos) + "."));
+            boton("Escuchar el final del resultado", () ->
+                    escucharPcm(rcPcm, Math.max(0, rcMarcos - 10L * Audio.HZ), 10, estado,
+                            "Escuchando el final del resultado.",
+                            "Terminó. El resultado dura " + duracion(rcMarcos) + "."));
+            boton("Deshacer el corte y volver al audio entero", () -> {
+                rcPcm = rcOrig;
+                rcMarcos = rcOrigMarcos;
+                rcAplicado = false;
+                aviso("Volviste al audio entero.");
+                refrescar.run();
+            });
+        }
+    }
+
+    private void rcBloqueGuardar(final Runnable volverAqui) {
+        if (!rcAplicado) {
+            texto("Primero aplica el corte, en el paso anterior o en la sección Tramo.");
+            return;
+        }
+        texto("El audio recortado dura " + duracion(rcMarcos) + ".");
+        final EditText nombre = campoNombre("Nombre del archivo", rcNombreSalida);
+        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
+                "WAV, sin compresión: pesa mucho"}, () -> rcFormato, v -> rcFormato = v);
+        boton("Guardar el audio recortado", () -> {
+            rcNombreSalida = nombre.getText().toString();
+            rcExportar(volverAqui);
+        });
+    }
+
+    private void rcExportar(final Runnable volverAqui) {
+        final boolean wav = rcFormato == 1;
+        final String nombre = nombreArchivo(rcNombreSalida, "Audio recortado")
+                + (wav ? ".wav" : ".m4a");
+        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+        final File tmp = cache(wav ? "recorte_salida.wav" : "recorte_salida.m4a");
+        final File pcm = rcPcm;
+        final Uri[] resultado = new Uri[1];
+        trabajar("Guardando el audio recortado",
+                "Estoy guardando tu audio. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmp.delete();
+                        if (wav) Audio.pcmAWav(pcm, tmp, escalar(p, 0, 95), c);
+                        else Audio.pcmAM4a(pcm, tmp, escalar(p, 0, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                    } finally {
+                        tmp.delete();
+                    }
+                },
+                () -> rcResultado(resultado[0], nombre, mime), volverAqui);
+    }
+
+    private void rcResultado(final Uri uri, String nombre, final String mime) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        ultimaMezclaUri = uri;
+        ultimaMezclaNombre = guardado;
+        nuevaPantalla("Audio guardado", this::mostrarMenu);
+        String t = "Tu audio se guardó en la carpeta Música, dentro de la carpeta " + Audio.CARPETA
+                + ", con el nombre " + guardado + ".";
+        texto(t);
+        guia("Listo. " + t);
+        boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
+        boton("Compartir el audio", () -> compartir(uri, mime));
+        boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
+        boton("Hacer otro corte al mismo audio entero", () -> {
+            rcPcm = rcOrig;
+            rcMarcos = rcOrigMarcos;
+            rcAplicado = false;
+            empezar(this::rcPasoTramo, this::rcManual);
+        });
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void rcInicio() {
+        nuevaPantalla("Recortar un audio por tiempo", this::mostrarMenu);
+        String t = "Vamos a recortar un audio por tiempo. Puedes conservar solo un tramo, por ejemplo "
+                + "el estribillo de una canción, o quitar un tramo, por ejemplo una tos en medio de "
+                + "una grabación. Escribes dónde empieza y dónde termina, en minutos y segundos, "
+                + "con decimales si quieres más precisión. Puedes escuchar el tramo y el empalme "
+                + "antes de aplicar el corte. Te guiaré en tres pasos: el audio, el corte y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::rcPasoAudio);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void rcPasoAudio() {
+        nuevaPantalla("Paso 1: el audio", this::rcInicio);
+        String t = "Elige el audio que quieres recortar. Puede ser MP3, M4A, WAV u otros formatos, o "
+                + "el sonido de un video.";
+        texto(t);
+        guia(t);
+        rcBloqueAudio(this::rcPasoAudio);
+        if (rcOrig != null) boton("Siguiente: marcar el corte", this::rcPasoTramo);
+        boton("Atrás", this::rcInicio);
+    }
+
+    private void rcPasoTramo() {
+        nuevaPantalla("Paso 2: el corte", this::rcPasoAudio);
+        String t = "Elige si conservas un tramo o lo quitas, escribe dónde empieza y dónde termina, "
+                + "y escúchalo. Cuando suene bien, aplica el corte.";
+        texto(t);
+        guia(t);
+        rcBloqueTramo(this::rcPasoTramo);
+        if (rcAplicado) boton("Siguiente: guardar", this::rcPasoGuardar);
+        boton("Atrás", this::rcPasoAudio);
+    }
+
+    private void rcPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar", this::rcPasoTramo);
+        String t = "Último paso. Elige el nombre y el formato, y guarda el audio recortado.";
+        texto(t);
+        guia(t);
+        rcBloqueGuardar(this::rcPasoGuardar);
+        boton("Atrás", this::rcPasoTramo);
+    }
+
+    private void rcManual() {
+        nuevaPantalla("Recortar un audio, modo manual", this::mostrarMenu);
+        texto("En modo manual tienes todas las opciones en esta pantalla, sin pasos guiados.");
+        encabezado("Audio");
+        rcBloqueAudio(this::rcManual);
+        if (rcOrig == null) {
+            texto("Cuando elijas el audio, aparecerán los demás ajustes.");
+            boton("Volver al menú", this::mostrarMenu);
+            return;
+        }
+        encabezado("Tramo");
+        rcBloqueTramo(this::rcManual);
+        encabezado("Guardar");
+        rcBloqueGuardar(this::rcManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // UNIR AUDIOS
+    // =====================================================================
+
+    /** Un audio de la lista para unir, ya leído a un archivo de trabajo. */
+    private static final class UaClip {
+        String nombre;
+        File pcm;
+        long marcos;
+    }
+
+    private static final int UA_MAX = 30;
+    private static final String[] UA_PAUSAS_TXT = {"Sin pausa: uno pegado al otro",
+        "Pausa de medio segundo entre audios", "Pausa de 1 segundo entre audios",
+        "Pausa de 2 segundos entre audios"};
+    private static final double[] UA_PAUSAS = {0, 0.5, 1, 2};
+
+    private final ArrayList<UaClip> uaClips = new ArrayList<>();
+    private int uaPausa = 0;
+    private int uaFormato = 0;
+    private int uaContador = 0;
+    private String uaNombreSalida = "Audios unidos";
+
+    private void uaReiniciar() {
+        for (UaClip c : uaClips) c.pcm.delete();
+        uaClips.clear();
+        uaNombreSalida = "Audios unidos";
+    }
+
+    private long uaTotalMarcos() {
+        long t = 0;
+        for (UaClip c : uaClips) t += c.marcos;
+        return t;
+    }
+
+    private void uaBloqueAudios(final Runnable refrescar) {
+        int n = uaClips.size();
+        if (n == 0) {
+            texto("Todavía no elegiste audios. Elige dos o más; se unirán uno detrás de otro, en el "
+                    + "orden que quieras.");
+        } else {
+            texto("Tienes " + n + (n == 1 ? " audio" : " audios") + ", que duran juntos "
+                    + duracion(uaTotalMarcos()) + ". Se unirán en este orden. Toca uno para "
+                    + "escucharlo, moverlo o quitarlo.");
+        }
+        boton(n == 0 ? "Elegir audios" : "Agregar más audios", () -> {
+            if (uaClips.size() >= UA_MAX) {
+                aviso("Ya tienes " + UA_MAX + " audios, que es el máximo. Quita alguno para agregar más.");
+                return;
+            }
+            elegirArchivo(PEDIDO_UNIR_AUDIOS, "audio/*", true, uris -> uaAgregar(uris, refrescar));
+        });
+        for (int i = 0; i < n; i++) {
+            final int idx = i;
+            UaClip c = uaClips.get(i);
+            boton("Audio " + (i + 1) + " de " + n + ": " + c.nombre + ", dura " + duracion(c.marcos),
+                    () -> uaOpciones(idx, refrescar));
+        }
+    }
+
+    private void uaAgregar(final List<Uri> uris, final Runnable refrescar) {
+        final int hueco = UA_MAX - uaClips.size();
+        if (hueco <= 0) {
+            aviso("Ya tienes " + UA_MAX + " audios, que es el máximo.");
+            refrescar.run();
+            return;
+        }
+        final List<Uri> lista = uris.size() > hueco ? new ArrayList<>(uris.subList(0, hueco)) : uris;
+        final List<UaClip> nuevos = new ArrayList<>();
+        final List<String> fallas = new ArrayList<>();
+        trabajar("Preparando los audios",
+                "Estoy leyendo cada audio. Mantén la aplicación abierta hasta que termine.",
+                (p, c) -> {
+                    int k = 0;
+                    for (Uri u : lista) {
+                        if (c.si()) {
+                            for (UaClip x : nuevos) x.pcm.delete();
+                            throw new Audio.Cancelacion();
+                        }
+                        String nombre = nombreDe(u);
+                        File f = cache("unir_audio_" + (uaContador++) + ".pcm");
+                        try {
+                            Audio.decodificar(this, u, f,
+                                    escalar(p, k * 100 / lista.size(), (k + 1) * 100 / lista.size()), c);
+                            UaClip a = new UaClip();
+                            a.nombre = nombre;
+                            a.pcm = f;
+                            a.marcos = f.length() / Audio.BYTES_MARCO;
+                            if (a.marcos <= 0) {
+                                f.delete();
+                                fallas.add(nombre + " no tiene audio.");
+                            } else {
+                                nuevos.add(a);
+                            }
+                        } catch (Audio.Cancelacion e) {
+                            f.delete();
+                            for (UaClip x : nuevos) x.pcm.delete();
+                            throw e;
+                        } catch (Exception e) {
+                            f.delete();
+                            fallas.add("No pude leer " + nombre + ". " + textoError(e));
+                        }
+                        k++;
+                    }
+                },
+                () -> {
+                    uaClips.addAll(nuevos);
+                    refrescar.run();
+                    String m = "Agregué " + nuevos.size() + (nuevos.size() == 1 ? " audio." : " audios.");
+                    if (uris.size() > lista.size()) {
+                        m += " Solo caben " + UA_MAX + " audios, así que los demás no se agregaron.";
+                    }
+                    if (!fallas.isEmpty()) m += " " + String.join(" ", fallas);
+                    aviso(m);
+                    guia(m);
+                },
+                refrescar);
+    }
+
+    private void uaOpciones(final int idx, final Runnable regreso) {
+        final UaClip c = uaClips.get(idx);
+        nuevaPantalla("Audio " + (idx + 1) + " de " + uaClips.size(), regreso);
+        texto("Archivo: " + c.nombre + ". Dura " + duracion(c.marcos) + ".");
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar el principio de este audio", () ->
+                escucharPcm(c.pcm, 0, 15, estado, "Escuchando los primeros 15 segundos.",
+                        "Terminó."));
+        if (idx > 0) {
+            boton("Moverlo antes, al lugar " + idx, () -> {
+                Collections.swap(uaClips, idx, idx - 1);
+                uaOpciones(idx - 1, regreso);
+            });
+        }
+        if (idx < uaClips.size() - 1) {
+            boton("Moverlo después, al lugar " + (idx + 2), () -> {
+                Collections.swap(uaClips, idx, idx + 1);
+                uaOpciones(idx + 1, regreso);
+            });
+        }
+        boton("Quitar este audio de la lista", () -> {
+            c.pcm.delete();
+            uaClips.remove(idx);
+            regreso.run();
+        });
+        boton("Volver", regreso);
+    }
+
+    private void uaBloqueGuardar(final Runnable volverAqui) {
+        if (uaClips.size() < 2) {
+            texto("Elige al menos dos audios para poder unirlos.");
+            return;
+        }
+        texto("Se unirán " + uaClips.size() + " audios, que duran juntos "
+                + duracion(uaTotalMarcos() + Math.round(UA_PAUSAS[uaPausa] * (uaClips.size() - 1)
+                * Audio.HZ)) + ".");
+        ciclo("Pausa", UA_PAUSAS_TXT, () -> uaPausa, v -> uaPausa = v);
+        final EditText nombre = campoNombre("Nombre del archivo", uaNombreSalida);
+        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
+                "WAV, sin compresión: pesa mucho"}, () -> uaFormato, v -> uaFormato = v);
+        boton("Unir y guardar el audio", () -> {
+            uaNombreSalida = nombre.getText().toString();
+            uaExportar(volverAqui);
+        });
+    }
+
+    private void uaExportar(final Runnable volverAqui) {
+        final boolean wav = uaFormato == 1;
+        final String nombre = nombreArchivo(uaNombreSalida, "Audios unidos") + (wav ? ".wav" : ".m4a");
+        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+        final List<File> archivos = new ArrayList<>();
+        for (UaClip c : uaClips) archivos.add(c.pcm);
+        final double pausa = UA_PAUSAS[uaPausa];
+        final File unido = cache("unir_salida.pcm");
+        final File tmp = cache(wav ? "unir_salida.wav" : "unir_salida.m4a");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Uniendo los audios",
+                "Estoy poniendo los audios uno detrás de otro y guardándolos. Mantén la aplicación "
+                        + "abierta.",
+                (p, c) -> {
+                    try {
+                        unido.delete();
+                        tmp.delete();
+                        Edicion.unir(archivos, pausa, unido, escalar(p, 0, 40), c);
+                        if (wav) Audio.pcmAWav(unido, tmp, escalar(p, 40, 95), c);
+                        else Audio.pcmAM4a(unido, tmp, escalar(p, 40, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                    } finally {
+                        unido.delete();
+                        tmp.delete();
+                    }
+                },
+                () -> uaResultado(resultado[0], nombre, mime), volverAqui);
+    }
+
+    private void uaResultado(final Uri uri, String nombre, final String mime) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        ultimaMezclaUri = uri;
+        ultimaMezclaNombre = guardado;
+        nuevaPantalla("Audio guardado", this::mostrarMenu);
+        String t = "Tu audio se guardó en la carpeta Música, dentro de la carpeta " + Audio.CARPETA
+                + ", con el nombre " + guardado + ".";
+        texto(t);
+        guia("Listo. " + t);
+        boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
+        boton("Compartir el audio", () -> compartir(uri, mime));
+        boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
+        boton("Unir otros audios", () -> {
+            uaReiniciar();
+            empezar(this::uaPasoAudios, this::uaManual);
+        });
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void uaInicio() {
+        nuevaPantalla("Unir audios", this::mostrarMenu);
+        String t = "Vamos a unir dos o más audios en uno solo, uno detrás de otro. Pueden ser de "
+                + "distintos formatos: MP3, M4A, WAV y otros. Puedes cambiar el orden, escuchar "
+                + "cada uno y poner una pausa entre ellos. Te guiaré en dos pasos: elegir los audios "
+                + "y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::uaPasoAudios);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void uaPasoAudios() {
+        nuevaPantalla("Paso 1: los audios", this::uaInicio);
+        String t = "Elige los audios que quieres unir. Puedes marcar varios a la vez. Después puedes "
+                + "cambiar el orden: toca un audio y muévelo antes o después.";
+        texto(t);
+        guia(t);
+        uaBloqueAudios(this::uaPasoAudios);
+        if (uaClips.size() >= 2) boton("Siguiente: guardar", this::uaPasoGuardar);
+        boton("Atrás", this::uaInicio);
+    }
+
+    private void uaPasoGuardar() {
+        nuevaPantalla("Paso 2: guardar", this::uaPasoAudios);
+        String t = "Último paso. Elige si quieres una pausa entre los audios, el nombre y el formato, "
+                + "y únelos.";
+        texto(t);
+        guia(t);
+        uaBloqueGuardar(this::uaPasoGuardar);
+        boton("Atrás", this::uaPasoAudios);
+    }
+
+    private void uaManual() {
+        nuevaPantalla("Unir audios, modo manual", this::mostrarMenu);
+        texto("En modo manual tienes todas las opciones en esta pantalla, sin pasos guiados.");
+        encabezado("Audios");
+        uaBloqueAudios(this::uaManual);
+        encabezado("Guardar");
+        uaBloqueGuardar(this::uaManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // CAMBIAR LA VELOCIDAD DE UN AUDIO
+    // =====================================================================
+
+    private static final double[] VV_PRESETS = {0.5, 0.75, 1.25, 1.5, 2.0, 3.0};
+
+    private String vvNombre;
+    private File vvPcm;
+    private long vvMarcos;
+    private double vvVel = 1.5;
+    private boolean vvTono = true; // conservar el tono
+    private String vvDesde = "";
+    private int vvFormato = 0;
+    private String vvNombreSalida = "Audio con otra velocidad";
+
+    /** Una velocidad como texto corto con coma decimal, por ejemplo 1,5. */
+    private static String textoVel(double v) {
+        String s = String.format(Locale.US, "%.2f", v);
+        if (s.contains(".")) {
+            while (s.endsWith("0")) s = s.substring(0, s.length() - 1);
+            if (s.endsWith(".")) s = s.substring(0, s.length() - 1);
+        }
+        return s.replace('.', ',');
+    }
+
+    /**
+     * Entiende la velocidad escrita: 1,5 o 1.5 o 1,5x son una vez y media; un número mayor que 4 se
+     * toma como porcentaje (150 es 1,5). Devuelve -1 si no se entiende.
+     */
+    private static double leerVelocidad(String s) {
+        if (s == null) return -1;
+        String t = s.toLowerCase(Locale.ROOT).replace(',', '.').replace("veces", "").replace("x", "")
+                .replace("%", "").trim();
+        if (t.isEmpty()) return -1;
+        try {
+            double v = Double.parseDouble(t);
+            if (Double.isNaN(v) || Double.isInfinite(v) || v <= 0) return -1;
+            if (v > Edicion.VEL_MAX) v = v / 100.0;
+            return v;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private String vvResumen() {
+        String que = vvVel > 1.005 ? "más rápido" : vvVel < 0.995 ? "más lento" : "igual";
+        return "Velocidad " + textoVel(vvVel) + ", " + que + ". El audio pasará de "
+                + duracion(vvMarcos) + " a " + duracion(Edicion.marcosConVelocidad(vvMarcos, vvVel))
+                + ". " + (vvTono ? "El tono de la voz se conserva." : "El tono cambia con la velocidad.");
+    }
+
+    private void vvCargar(final Uri u, final String nombre, final Runnable alTerminar,
+            final Runnable atras) {
+        final File pcm = cache("velocidad.pcm");
+        prepararAudio(u, nombre, pcm, marcos -> {
+            vvNombre = nombre;
+            vvPcm = pcm;
+            vvMarcos = marcos;
+            vvDesde = "";
+            String base = sinExtension(nombre);
+            vvNombreSalida = base.isEmpty() ? "Audio con otra velocidad" : base + " con otra velocidad";
+            alTerminar.run();
+        }, atras);
+    }
+
+    private void vvBloqueAudio(final Runnable refrescar) {
+        boolean hay = vvPcm != null;
+        if (hay) {
+            texto("Audio: " + vvNombre + ". Dura " + duracion(vvMarcos) + ".");
+        } else {
+            texto("Todavía no elegiste el audio.");
+        }
+        boton(hay ? "Cambiar el audio" : "Elegir el audio", () ->
+                elegirArchivo(PEDIDO_VELOCIDAD, "audio/*", false, uris ->
+                        vvCargar(uris.get(0), nombreDe(uris.get(0)), refrescar, refrescar)));
+    }
+
+    /** Pone la velocidad en el cuadro y la avisa. Devuelve false si no se entiende. */
+    private boolean vvLeer(EditText campo, TextView estado) {
+        double v = leerVelocidad(campo.getText().toString());
+        if (v < 0) {
+            estado.setText("No entendí la velocidad. Escribe un número, por ejemplo 1,5 para una "
+                    + "vez y media más rápido, o 0,75 para más lento.");
+            return false;
+        }
+        if (v < Edicion.VEL_MIN || v > Edicion.VEL_MAX) {
+            estado.setText("La velocidad tiene que estar entre 0,25 y 4. Escribiste "
+                    + textoVel(v) + ".");
+            return false;
+        }
+        vvVel = v;
+        estado.setText(vvResumen());
+        return true;
+    }
+
+    private void vvBloqueVelocidad() {
+        texto("Escribe la velocidad como un número: 1 es la normal, 1,5 es una vez y media más "
+                + "rápido, 2 es el doble de rápido y 0,75 es más lento. Va de 0,25 a 4.");
+        final EditText campo = campoNombre("Velocidad (por ejemplo 1,5)", textoVel(vvVel));
+        final TextView estado = texto(vvResumen());
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        for (final double v : VV_PRESETS) {
+            boton("Poner la velocidad " + textoVel(v) + (v < 1 ? ", más lenta" : ", más rápida"), () -> {
+                vvVel = v;
+                campo.setText(textoVel(v));
+                estado.setText(vvResumen());
+            });
+        }
+        boton("Usar la velocidad escrita", () -> vvLeer(campo, estado));
+        ciclo("Tono", new String[] {
+            "Conservar el tono: la voz suena igual, solo va más rápido o más lento",
+            "Cambiar el tono con la velocidad: al acelerar suena más agudo, como un casete"},
+                () -> vvTono ? 0 : 1, v -> {
+                    vvTono = v == 0;
+                    estado.setText(vvResumen());
+                });
+        vvCampo = campo;
+        vvEstado = estado;
+    }
+
+    private EditText vvCampo;
+    private TextView vvEstado;
+
+    private void vvBloqueVista(final Runnable refrescar) {
+        texto("Escucha 20 segundos con la nueva velocidad para comprobar cómo suena. Puedes elegir "
+                + "desde qué minuto escuchar.");
+        final EditText desde = campoNombre("Escuchar desde (minutos:segundos, vacío para el principio)",
+                vvDesde);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar 20 segundos con la nueva velocidad", () -> {
+            if (vvCampo != null && vvEstado != null && !vvLeer(vvCampo, vvEstado)) {
+                estado.setText(vvEstado.getText());
+                return;
+            }
+            vvDesde = desde.getText().toString();
+            vvReproducir(estado, true);
+        });
+        boton("Escuchar esos 20 segundos originales", () -> {
+            vvDesde = desde.getText().toString();
+            vvReproducir(estado, false);
+        });
+    }
+
+    private void vvReproducir(final TextView estado, final boolean conCambio) {
+        double seg = vvDesde.trim().isEmpty() ? 0 : leerTiempo(vvDesde);
+        if (seg < 0) {
+            estado.setText("No entendí el tiempo " + vvDesde.trim() + ". Escríbelo como minutos y "
+                    + "segundos, por ejemplo 1:05.");
+            return;
+        }
+        final long desdeMarco = Math.round(seg * Audio.HZ);
+        if (desdeMarco >= vvMarcos) {
+            estado.setText("El audio dura " + duracion(vvMarcos) + ", así que no puedo escuchar "
+                    + "desde " + vvDesde.trim() + ".");
+            return;
+        }
+        detenerVista();
+        if (tts != null) tts.stop();
+        final int id = pantallaId;
+        final File pcm = vvPcm;
+        final double vel = vvVel;
+        final boolean tono = vvTono;
+        final File t1 = cache("vel_prev_a.pcm");
+        final File t2 = cache("vel_prev_b.pcm");
+        estado.setText("Preparando la vista previa.");
+        new Thread(() -> {
+            short[] datos = null;
+            String error = null;
+            try {
+                if (conCambio) {
+                    datos = Edicion.vistaPreviaVelocidad(pcm, vel, tono, desdeMarco, 20, t1, t2);
+                } else {
+                    datos = Audio.tramo(pcm, desdeMarco, 20);
+                }
+            } catch (Throwable e) {
+                error = textoError(e);
+            }
+            final short[] d = datos;
+            final String falla = error;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                if (falla != null) {
+                    estado.setText(falla);
+                    return;
+                }
+                estado.setText(conCambio ? "Escuchando con la velocidad " + textoVel(vel) + "."
+                        : "Escuchando el original.");
+                reproducir(d, () -> {
+                    if (id != pantallaId) return;
+                    estado.setText("Terminó la vista previa.");
+                    guia("Terminó la vista previa. Dime cómo se oyó.");
+                });
+            });
+        }).start();
+    }
+
+    private void vvBloqueGuardar(final Runnable volverAqui) {
+        texto(vvResumen());
+        final EditText nombre = campoNombre("Nombre del archivo", vvNombreSalida);
+        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
+                "WAV, sin compresión: pesa mucho"}, () -> vvFormato, v -> vvFormato = v);
+        boton("Guardar el audio con la nueva velocidad", () -> {
+            if (vvCampo != null && vvEstado != null && !vvLeer(vvCampo, vvEstado)) {
+                aviso(vvEstado.getText().toString());
+                return;
+            }
+            if (Edicion.marcosConVelocidad(vvMarcos, vvVel) < Audio.HZ / 10) {
+                aviso("Con esa velocidad el audio quedaría demasiado corto. Prueba con otra.");
+                return;
+            }
+            vvNombreSalida = nombre.getText().toString();
+            vvExportar(volverAqui);
+        });
+    }
+
+    private void vvExportar(final Runnable volverAqui) {
+        final boolean wav = vvFormato == 1;
+        final String nombre = nombreArchivo(vvNombreSalida, "Audio con otra velocidad")
+                + (wav ? ".wav" : ".m4a");
+        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+        final File pcm = vvPcm;
+        final double vel = vvVel;
+        final boolean tono = vvTono;
+        final File tmpPcm = cache("vel_salida.pcm");
+        final File tmp = cache(wav ? "vel_salida.wav" : "vel_salida.m4a");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Cambiando la velocidad",
+                "Estoy cambiando la velocidad de tu audio y guardándolo. Puede tardar un poco si es "
+                        + "largo. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmpPcm.delete();
+                        tmp.delete();
+                        Edicion.velocidad(pcm, tmpPcm, vel, tono, escalar(p, 0, 70), c);
+                        if (wav) Audio.pcmAWav(tmpPcm, tmp, escalar(p, 70, 95), c);
+                        else Audio.pcmAM4a(tmpPcm, tmp, escalar(p, 70, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                    } finally {
+                        tmpPcm.delete();
+                        tmp.delete();
+                    }
+                },
+                () -> vvResultado(resultado[0], nombre, mime), volverAqui);
+    }
+
+    private void vvResultado(final Uri uri, String nombre, final String mime) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        ultimaMezclaUri = uri;
+        ultimaMezclaNombre = guardado;
+        nuevaPantalla("Audio guardado", this::mostrarMenu);
+        String t = "Tu audio se guardó en la carpeta Música, dentro de la carpeta " + Audio.CARPETA
+                + ", con el nombre " + guardado + ".";
+        texto(t);
+        guia("Listo. " + t);
+        boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
+        boton("Compartir el audio", () -> compartir(uri, mime));
+        boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
+        boton("Probar otra velocidad con el mismo audio", () ->
+                empezar(this::vvPasoVelocidad, this::vvManual));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void vvInicio() {
+        nuevaPantalla("Cambiar la velocidad de un audio", this::mostrarMenu);
+        String t = "Vamos a cambiar la velocidad de un audio: más rápido, para escuchar una clase o "
+                + "una grabación en menos tiempo, o más lento, para entender mejor cada palabra. "
+                + "Puedes conservar el tono de la voz, para que no suene como una ardilla ni como "
+                + "un gigante, o dejar que cambie con la velocidad. Te guiaré en tres pasos: el "
+                + "audio, la velocidad con una vista previa, y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::vvPasoAudio);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void vvPasoAudio() {
+        nuevaPantalla("Paso 1: el audio", this::vvInicio);
+        String t = "Elige el audio al que quieres cambiarle la velocidad. Puede ser MP3, M4A, WAV u "
+                + "otros formatos, o el sonido de un video.";
+        texto(t);
+        guia(t);
+        vvBloqueAudio(this::vvPasoAudio);
+        if (vvPcm != null) boton("Siguiente: elegir la velocidad", this::vvPasoVelocidad);
+        boton("Atrás", this::vvInicio);
+    }
+
+    private void vvPasoVelocidad() {
+        nuevaPantalla("Paso 2: la velocidad", this::vvPasoAudio);
+        String t = "Elige la velocidad y escucha unos segundos para comprobar cómo suena. Puedes "
+                + "cambiarla las veces que quieras.";
+        texto(t);
+        guia(t);
+        vvBloqueVelocidad();
+        vvBloqueVista(this::vvPasoVelocidad);
+        boton("Se oye bien, continuar", () -> {
+            if (vvLeer(vvCampo, vvEstado)) vvPasoGuardar();
+        });
+        boton("Atrás", this::vvPasoAudio);
+    }
+
+    private void vvPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar", this::vvPasoVelocidad);
+        String t = "Último paso. Elige el nombre y el formato, y guarda el audio con la nueva "
+                + "velocidad.";
+        texto(t);
+        guia(t);
+        vvCampo = null;
+        vvEstado = null;
+        vvBloqueGuardar(this::vvPasoGuardar);
+        boton("Atrás", this::vvPasoVelocidad);
+    }
+
+    private void vvManual() {
+        nuevaPantalla("Cambiar la velocidad, modo manual", this::mostrarMenu);
+        texto("En modo manual tienes todas las opciones en esta pantalla, sin pasos guiados.");
+        encabezado("Audio");
+        vvBloqueAudio(this::vvManual);
+        if (vvPcm == null) {
+            texto("Cuando elijas el audio, aparecerán los demás ajustes.");
+            boton("Volver al menú", this::mostrarMenu);
+            return;
+        }
+        encabezado("Velocidad");
+        vvBloqueVelocidad();
+        encabezado("Vista previa");
+        vvBloqueVista(this::vvManual);
+        encabezado("Guardar");
+        vvBloqueGuardar(this::vvManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // COMANDO DE VOZ: BÚSQUEDA DE LOS COMANDOS NUEVOS Y RESPALDO CON GEMINI (versión 1.1)
+    // =====================================================================
+
+    private static final int CV_RECORTE_VIDEO = -2;
+    private static final int CV_VELOCIDAD_VIDEO = -3;
+
+    private static final String[] CV_UNIR_AUDIOS = {"unir audio", "unir los audio", "unir mis audio",
+        "unir dos audio", "juntar audio", "juntar los audio", "combinar audio", "pegar audio",
+        "unir pistas", "unir canciones"};
+    private static final String[] CV_RECORTAR = {"recort", "cortar", "corta el", "quitar un tramo",
+        "quitar tramo", "quitarle un tramo"};
+    private static final String[] CV_VELOCIDAD = {"velocidad", "mas rapido", "mas lento",
+        "mas despacio", "acelerar", "ralentizar", "camara lenta", "camara rapida", "apurar"};
+
+    /**
+     * Busca el comando entre las palabras que dijo la persona. Devuelve su número, -1 si ninguno
+     * coincide, o CV_RECORTE_VIDEO o CV_VELOCIDAD_VIDEO si pidió algo que aún no existe con videos.
+     * Los comandos nuevos de audio se revisan primero para que «unir audios» no se confunda con
+     * «unir videos».
+     */
+    private int cvBuscar(String n) {
+        boolean video = n.contains("video");
+        for (String k : CV_UNIR_AUDIOS) {
+            if (n.contains(k)) return 22;
+        }
+        for (String k : CV_RECORTAR) {
+            if (n.contains(k)) return video ? CV_RECORTE_VIDEO : 21;
+        }
+        if (!n.contains("asistente")) {
+            for (String k : CV_VELOCIDAD) {
+                if (n.contains(k)) return video ? CV_VELOCIDAD_VIDEO : 23;
+            }
+        }
+        for (int i = 0; i < CV_CLAVES.length; i++) {
+            for (String k : CV_CLAVES[i]) {
+                if (n.contains(k)) return i;
+            }
+        }
+        return -1;
+    }
+
+    private void cvVideoNoDisponible(int codigo) {
+        nuevaPantalla("Todavía no está disponible", this::mostrarComandos);
+        String t = codigo == CV_RECORTE_VIDEO
+                ? "El recorte de video por tiempo todavía no está en la aplicación. Por ahora puedo "
+                + "recortar audios, y también puedes convertir un video en audio para recortarlo."
+                : "Cambiar la velocidad de un video todavía no está en la aplicación. Por ahora "
+                + "puedo cambiar la velocidad de audios.";
+        texto(t);
+        guia(t);
+        boton(codigo == CV_RECORTE_VIDEO ? "Recortar un audio por tiempo"
+                : "Cambiar la velocidad de un audio", () -> cvEjecutar(codigo == CV_RECORTE_VIDEO ? 21 : 23));
+        boton("Volver a los comandos", this::mostrarComandos);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    /** El nombre corto de un comando: lo que va antes de los dos puntos o del punto. */
+    private static String cvNombre(int i) {
+        String a = CV_AYUDA[i];
+        int d = a.indexOf(':');
+        int p = a.indexOf('.');
+        int fin = d >= 0 ? d : p >= 0 ? p : a.length();
+        if (d >= 0 && p >= 0) fin = Math.min(d, p);
+        return a.substring(0, fin).trim();
+    }
+
+    /** 0 sin decidir, 1 interpretar con Gemini cuando no se entienda el comando, 2 no hacerlo. */
+    private int cvGemini() {
+        return prefs.getInt("cv_gemini", 0);
+    }
+
+    private void cvNoEntendido(final String dicho, String n) {
+        if (n.isEmpty() || claveGemini().isEmpty() || cvGemini() == 2) {
+            cvPantallaNoEntendi(dicho, n);
+        } else if (cvGemini() == 0) {
+            cvAvisoGemini(dicho, n);
+        } else {
+            cvInterpretar(dicho, n);
+        }
+    }
+
+    private void cvPantallaNoEntendi(String dicho, String n) {
+        nuevaPantalla("No entendí el comando", this::mostrarComandos);
+        String t = n.isEmpty() ? "No escuché ningún comando."
+                : "Escuché: " + dicho.trim() + ". No sé qué hacer con eso.";
+        t += " Prueba con abrir archivos, grabar, mezclar, recortar un audio, unir audios, cambiar la "
+                + "velocidad, crear un video, transcribir o describir una imagen.";
+        if (!n.isEmpty() && claveGemini().isEmpty()) {
+            t += " Si pones tu clave de Gemini, puedo interpretar lo que dices aunque no uses el "
+                    + "comando exacto.";
+        }
+        texto(t);
+        guia(t);
+        boton("Hablar otro comando", () ->
+                dictar("Di un comando, por ejemplo: abrir archivos", "es-MX", this::cvEntender));
+        boton("Ver todos los comandos", this::mostrarComandos);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void cvAvisoGemini(final String dicho, final String n) {
+        nuevaPantalla("Interpretar con Gemini", this::mostrarComandos);
+        String t = "No reconocí ese comando. Puedo pedirle a Gemini, con tu clave, que entienda lo "
+                + "que dijiste y elija uno de los comandos de la aplicación. A Google solo se envía "
+                + "el texto de lo que dijiste y la lista de comandos, nunca tus audios ni tus "
+                + "archivos. Cada vez gasta una petición de tu clave. Si lo aceptas, lo haré solo "
+                + "cuando no entienda un comando; puedes cambiarlo en Comando de voz.";
+        texto(t);
+        guia(t);
+        boton("Sí, interpretar con Gemini cuando no entienda", () -> {
+            prefs.edit().putInt("cv_gemini", 1).apply();
+            cvInterpretar(dicho, n);
+        });
+        boton("Solo esta vez", () -> cvInterpretar(dicho, n));
+        boton("No, gracias", () -> {
+            prefs.edit().putInt("cv_gemini", 2).apply();
+            cvPantallaNoEntendi(dicho, n);
+        });
+    }
+
+    private void cvInterpretar(final String dicho, final String n) {
+        final String clave = claveGemini();
+        final String[] respuesta = new String[1];
+        trabajar("Interpretando lo que dijiste",
+                "Le estoy pidiendo a Gemini que entienda: " + dicho.trim() + ". Tarda uno o dos "
+                        + "segundos.",
+                (p, c) -> {
+                    respuesta[0] = Gemini.interpretarComando(clave, Gemini.orden(clave, true), dicho,
+                            CV_AYUDA, c);
+                    p.porcentaje(100);
+                },
+                () -> cvRespuestaGemini(dicho, n, respuesta[0]),
+                () -> cvPantallaNoEntendi(dicho, n));
+    }
+
+    private void cvRespuestaGemini(String dicho, String n, String respuesta) {
+        final List<Integer> opciones = new ArrayList<>();
+        boolean seguro = false;
+        try {
+            int a = respuesta.indexOf('{');
+            int b = respuesta.lastIndexOf('}');
+            JSONObject j = new JSONObject(respuesta.substring(a, b + 1));
+            JSONArray o = j.optJSONArray("opciones");
+            if (o != null) {
+                for (int i = 0; i < o.length() && opciones.size() < 3; i++) {
+                    int v = o.optInt(i, -1);
+                    if (v >= 0 && v < CV_AYUDA.length && !opciones.contains(v)) opciones.add(v);
+                }
+            }
+            seguro = j.optBoolean("seguro", false);
+        } catch (Exception e) {
+            opciones.clear();
+        }
+        if (opciones.isEmpty()) {
+            nuevaPantalla("No entendí el comando", this::mostrarComandos);
+            String t = "Escuché: " + dicho.trim() + ". Ni con Gemini encontré un comando que "
+                    + "coincida. Prueba con otras palabras, por ejemplo abrir archivos, grabar, "
+                    + "mezclar, recortar un audio o unir audios.";
+            texto(t);
+            guia(t);
+            boton("Hablar otro comando", () ->
+                    dictar("Di un comando, por ejemplo: abrir archivos", "es-MX", this::cvEntender));
+            boton("Ver todos los comandos", this::mostrarComandos);
+            boton("Volver al menú", this::mostrarMenu);
+            return;
+        }
+        if (seguro) {
+            cvEjecutarInterpretado(opciones.get(0));
+        } else {
+            cvElegirOpcion(dicho, opciones);
+        }
+    }
+
+    /** Ejecuta un comando que Gemini eligió. Salir se confirma siempre. */
+    private void cvEjecutarInterpretado(final int i) {
+        if (i == 17) {
+            nuevaPantalla("¿Salir de la aplicación?", this::mostrarComandos);
+            String t = "Entendí que quieres salir de la aplicación. ¿Salgo?";
+            texto(t);
+            guia(t);
+            boton("Sí, salir", this::pedirSalir);
+            boton("No, volver a los comandos", this::mostrarComandos);
+            return;
+        }
+        aviso("Entendí: " + cvNombre(i) + ".");
+        cvEjecutar(i);
+    }
+
+    private void cvElegirOpcion(String dicho, final List<Integer> opciones) {
+        nuevaPantalla("¿Cuál quisiste decir?", this::mostrarComandos);
+        String t = "Escuché: " + dicho.trim() + ". No estoy seguro de cuál comando quieres. Elige uno.";
+        texto(t);
+        guia(t);
+        for (final int i : opciones) {
+            boton(cvNombre(i), () -> cvEjecutarInterpretado(i));
+        }
+        boton("Ninguno, hablar otro comando", () ->
+                dictar("Di un comando, por ejemplo: abrir archivos", "es-MX", this::cvEntender));
+        boton("Volver a los comandos", this::mostrarComandos);
     }
 }
