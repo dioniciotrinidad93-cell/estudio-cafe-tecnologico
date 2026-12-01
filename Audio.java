@@ -1388,6 +1388,140 @@ final class Audio {
         return ok;
     }
 
+    // ---------- Mis efectos: efectos de sonido propios en momentos exactos (versión 1.0) ----------
+
+    /** Duración total del audio con los efectos puestos: puede ser más larga si un efecto se pasa del final. */
+    static long totalConEfectos(File entrada, File[] efs, double[] segundos) {
+        long total = entrada.length() / BYTES_MARCO;
+        for (int i = 0; i < efs.length; i++) {
+            long fin = Math.round(segundos[i] * HZ) + efs[i].length() / BYTES_MARCO;
+            if (fin > total) total = fin;
+        }
+        return total;
+    }
+
+    private static short[] leerTodo(File pcm) throws Exception {
+        int n = (int) (pcm.length() / BYTES_MARCO);
+        short[] d = new short[n * 2];
+        try (Lector l = new Lector(pcm)) {
+            l.leer(d, 0, n);
+        }
+        return d;
+    }
+
+    /**
+     * Mezcla el tramo [desde, hasta) del audio con los efectos de sonido, cada uno en su momento
+     * (en segundos) y con su volumen (en porcentaje, 100 es el volumen original del efecto).
+     */
+    static void mezclarEfectos(File entrada, File[] efs, double[] segundos, int[] volPct,
+            long desde, long hasta, Salida salida, Progreso prog, Cancelado can, int pIni, int pFin)
+            throws Exception {
+        final int bloque = 8192;
+        final int ne = efs.length;
+        final java.util.HashMap<File, short[]> memoria = new java.util.HashMap<>();
+        final short[][] cue = new short[ne][];
+        final long[] pos = new long[ne];
+        final long[] largo = new long[ne];
+        final double[] g = new double[ne];
+        for (int i = 0; i < ne; i++) {
+            short[] c = memoria.get(efs[i]);
+            if (c == null) {
+                c = leerTodo(efs[i]);
+                memoria.put(efs[i], c);
+            }
+            cue[i] = c;
+            largo[i] = c.length / 2;
+            pos[i] = Math.round(segundos[i] * HZ);
+            g[i] = volPct[i] / 100.0;
+        }
+        final long marcosEntrada = entrada.length() / BYTES_MARCO;
+        short[] b = new short[bloque * 2];
+        int ultimoPct = -1;
+        try (Lector l = new Lector(entrada)) {
+            if (desde < marcosEntrada) l.buscar(desde);
+            for (long p = desde; p < hasta; p += bloque) {
+                if (can != null && can.si()) throw new Cancelacion();
+                int n = (int) Math.min(bloque, hasta - p);
+                Arrays.fill(b, 0, 2 * n, (short) 0);
+                if (p < marcosEntrada) l.leer(b, 0, (int) Math.min(n, marcosEntrada - p));
+                for (int e = 0; e < ne; e++) {
+                    if (pos[e] >= p + n || pos[e] + largo[e] <= p) continue;
+                    long ini = Math.max(pos[e], p);
+                    long fin = Math.min(pos[e] + largo[e], p + n);
+                    for (long q = ini; q < fin; q++) {
+                        int i = (int) (q - p);
+                        int k = (int) (q - pos[e]);
+                        for (int ch = 0; ch < 2; ch++) {
+                            long v = Math.round(b[2 * i + ch] + cue[e][2 * k + ch] * g[e]);
+                            if (v > 32767) v = 32767;
+                            if (v < -32768) v = -32768;
+                            b[2 * i + ch] = (short) v;
+                        }
+                    }
+                }
+                if (salida != null) salida.marcos(b, n);
+                if (prog != null) {
+                    int pct = pIni + (int) ((p - desde + n) * (pFin - pIni) / Math.max(1, hasta - desde));
+                    if (pct != ultimoPct) {
+                        ultimoPct = pct;
+                        prog.porcentaje(pct);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Un fragmento de hasta 20 segundos alrededor del efecto número indice, para escucharlo en su lugar. */
+    static short[] vistaPreviaEfectos(File entrada, File[] efs, double[] segundos, int[] volPct,
+            int indice) throws Exception {
+        long total = totalConEfectos(entrada, efs, segundos);
+        long pos = Math.round(segundos[indice] * HZ);
+        long largo = efs[indice].length() / BYTES_MARCO;
+        long desde = Math.max(0, pos - 3L * HZ);
+        long hasta = Math.min(total, Math.min(desde + 20L * HZ, pos + largo + 2L * HZ));
+        if (hasta <= desde) {
+            desde = 0;
+            hasta = Math.min(total, 20L * HZ);
+        }
+        final short[] datos = new short[(int) (hasta - desde) * 2];
+        final int[] fila = {0};
+        mezclarEfectos(entrada, efs, segundos, volPct, desde, hasta, (st, k) -> {
+            System.arraycopy(st, 0, datos, fila[0] * 2, k * 2);
+            fila[0] += k;
+        }, null, null, 0, 0);
+        return datos;
+    }
+
+    /** Guarda el audio con los efectos puestos como M4A (AAC) o WAV. */
+    static void exportarEfectos(File entrada, File[] efs, double[] segundos, int[] volPct,
+            boolean wav, File destino, Progreso prog, Cancelado can) throws Exception {
+        long total = totalConEfectos(entrada, efs, segundos);
+        if (total <= 0) throw new Exception("No hay audio que exportar.");
+        final byte[] bytes = new byte[8192 * 4];
+        if (wav) {
+            try (OutputStream os = new BufferedOutputStream(new FileOutputStream(destino), 1 << 16)) {
+                os.write(cabeceraWav(total * BYTES_MARCO));
+                mezclarEfectos(entrada, efs, segundos, volPct, 0, total, (st, n) -> {
+                    aBytes(st, n, bytes);
+                    os.write(bytes, 0, n * 4);
+                }, prog, can, 0, 100);
+            }
+        } else {
+            CodificadorAac e = new CodificadorAac(destino);
+            try {
+                mezclarEfectos(entrada, efs, segundos, volPct, 0, total, (st, n) -> {
+                    aBytes(st, n, bytes);
+                    e.agregar(bytes, n * 4);
+                }, prog, can, 0, 99);
+                e.terminar();
+            } catch (Exception ex) {
+                e.abortar();
+                throw ex;
+            }
+            if (prog != null) prog.porcentaje(100);
+        }
+    }
+
     // ---------- Guardar en el teléfono ----------
 
     static final String CARPETA = "Estudio Cafe Tecnologico";

@@ -6,6 +6,7 @@ import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -24,6 +25,7 @@ import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -48,10 +50,12 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.text.DateFormat;
+import java.text.Normalizer;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -62,7 +66,7 @@ import java.util.function.IntSupplier;
 import java.util.function.LongConsumer;
 
 /**
- * Estudio Café Tecnológico, versión 0.9.
+ * Estudio Café Tecnológico, versión 1.0.
  * Interfaz hecha por código, pensada para lectores de pantalla (TalkBack, Jieshuo, Prudence):
  * solo botones y textos claros, sin iconos ni gestos de arrastrar.
  *
@@ -78,7 +82,10 @@ import java.util.function.LongConsumer;
  * versión 0.9 el modo ligero puede elegirse solo según la memoria del teléfono, hay armonía (una
  * segunda voz en otro tono), filtros de color, viñeta y más transiciones visuales, un proyecto
  * guardado puede usarse como plantilla para cambiar sus imágenes, y las fotos también se pueden
- * recibir con Compartir. Cada una puede usarse con el asistente (pasos guiados y voz del
+ * recibir con Compartir. Desde la versión 1.0 se puede describir una imagen con Gemini y hacerle
+ * preguntas (escritas o por micrófono), se pueden poner efectos de sonido propios (Mis efectos) en
+ * momentos exactos de un audio, se pueden crear efectos de sonido con ElevenLabs, unir videos
+ * del teléfono, y hay un comando de voz que abre el administrador de archivos del teléfono. Cada una puede usarse con el asistente (pasos guiados y voz del
  * teléfono) o en modo manual. El botón Más opciones, arriba a la derecha, trae Salir.
  */
 public class MainActivity extends Activity {
@@ -104,6 +111,7 @@ public class MainActivity extends Activity {
     private static final int PEDIDO_AUDIO_NUEVO = 7;
     private static final int PEDIDO_VOZ_EFECTO = 8;
     private static final int PEDIDO_FOTOS = 9;
+    private static final int PEDIDO_DICTADO = 10;
 
     private ScrollView scroll;
     private LinearLayout contenido;
@@ -284,6 +292,14 @@ public class MainActivity extends Activity {
     private Video.Info eaInfo;
     private int eaFormato = 0;
     private String eaNombreSalida = "Audio del video";
+
+    // Estado de la versión 1.0: describir una imagen y hacerle preguntas
+    private Uri dsUri;
+    private String dsNombre;
+    private String dsTexto;
+    private JSONArray dsConversacion;
+    private final ArrayList<String[]> dsPreguntas = new ArrayList<>(); // {pregunta, respuesta}
+    private Consumer<String> alDictar;
 
     // ---------- Ciclo de vida ----------
 
@@ -801,29 +817,33 @@ public class MainActivity extends Activity {
      * Archivos (las carpetas del teléfono). Sugerencia de Karime.
      */
     private void elegirOrigenImagenes(final Consumer<List<Uri>> alElegir) {
+        elegirOrigenImagenes(true, alElegir);
+    }
+
+    private void elegirOrigenImagenes(final boolean varias, final Consumer<List<Uri>> alElegir) {
         final String[] opciones = {
             "Fotos: la galería del teléfono, cómoda para elegir varias a la vez",
             "Archivos: las carpetas del teléfono"};
         new AlertDialog.Builder(this)
                 .setTitle("¿De dónde quieres elegir las imágenes?")
                 .setItems(opciones, (d, cual) -> {
-                    if (cual == 0) elegirFotos(alElegir);
-                    else elegirArchivo(PEDIDO_IMAGENES, "image/*", true, alElegir);
+                    if (cual == 0) elegirFotos(varias, alElegir);
+                    else elegirArchivo(PEDIDO_IMAGENES, "image/*", varias, alElegir);
                 })
                 .setNegativeButton("Cancelar", null)
                 .show();
     }
 
     /** Abre la galería de fotos. Si el teléfono no tiene una, abre las carpetas. */
-    private void elegirFotos(final Consumer<List<Uri>> alElegir) {
+    private void elegirFotos(final boolean varias, final Consumer<List<Uri>> alElegir) {
         Intent i;
         if (Build.VERSION.SDK_INT >= 33) {
             i = new Intent(MediaStore.ACTION_PICK_IMAGES);
-            i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit());
+            if (varias) i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit());
         } else {
             i = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
             i.setType("image/*");
-            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            if (varias) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         }
         pedidoActual = PEDIDO_FOTOS;
@@ -832,13 +852,26 @@ public class MainActivity extends Activity {
             startActivityForResult(i, PEDIDO_FOTOS);
         } catch (ActivityNotFoundException e) {
             aviso("No encontré una galería de fotos en el teléfono. Abro las carpetas.");
-            elegirArchivo(PEDIDO_IMAGENES, "image/*", true, alElegir);
+            elegirArchivo(PEDIDO_IMAGENES, "image/*", varias, alElegir);
         }
     }
 
     @Override
     protected void onActivityResult(int pedido, int resultado, Intent datos) {
         super.onActivityResult(pedido, resultado, datos);
+        if (pedido == PEDIDO_DICTADO) {
+            Consumer<String> oir = alDictar;
+            alDictar = null;
+            if (oir == null || resultado != RESULT_OK || datos == null) return;
+            ArrayList<String> oido = datos.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (oido != null && !oido.isEmpty() && oido.get(0) != null
+                    && !oido.get(0).trim().isEmpty()) {
+                oir.accept(oido.get(0).trim());
+            } else {
+                aviso("No te escuché. Inténtalo de nuevo.");
+            }
+            return;
+        }
         if (alSeleccionar == null && resultado == RESULT_OK && pedido >= PEDIDO_VOZ
                 && pedido <= PEDIDO_FOTOS) {
             aviso("La aplicación se reinició mientras elegías el archivo. Vuelve a elegirlo, por favor.");
@@ -1070,12 +1103,18 @@ public class MainActivity extends Activity {
         boton("Mezclar audio con música de fondo", () -> entrar(this::mzInicio, this::mzManual));
         boton("Crear video con audio e imágenes", () -> entrar(this::vdInicio, this::vdManual));
         botonRecuperar();
+        boton("Describir una imagen y hacerle preguntas", () -> entrar(this::dsInicio, this::dsManual));
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
         boton("Convertir un video en audio", () -> entrar(this::eaInicio, this::eaManual));
+        boton("Agregar efectos de sonido propios a un audio (Mis efectos)", () ->
+                entrar(this::efInicio, this::efManual));
+        boton("Crear un efecto de sonido con ElevenLabs", () -> entrar(this::gsInicio, this::gsManual));
+        boton("Unir videos del teléfono", () -> entrar(this::uvInicio, this::uvManual));
         boton("Cambiar la voz de un audio con efectos y ecualizador", () ->
                 entrar(this::vzInicio, this::vzManual));
         boton("Transcribir un audio a texto", () -> entrar(this::trInicio, this::trManual));
         boton("Proyectos de video guardados", this::mostrarProyectos);
+        boton("Comando de voz: abrir archivos y más", this::mostrarComandos);
         boton("Clave de Gemini", () -> mostrarClave(this::mostrarMenu, this::mostrarMenu));
         boton("Asistente y voz", this::mostrarAsistente);
         boton("Nuestros canales", this::mostrarCanales);
@@ -1149,6 +1188,9 @@ public class MainActivity extends Activity {
         texto("Consejo: en el administrador de archivos o en la galería de tu teléfono, selecciona "
                 + "un audio, un video o varias fotos, toca Compartir y elige Estudio Café Tecnológico "
                 + "para abrirlos directo aquí.");
+        texto("Consejo: en Comando de voz puedes decir «abrir archivos» para elegir un audio o un "
+                + "video sin buscar el botón.");
+        boton("Licencias y créditos", this::mostrarLicencias);
         boton("Ver el código en GitHub", () -> abrir(URL_REPO));
         boton("Volver al menú", this::mostrarMenu);
     }
@@ -1338,7 +1380,7 @@ public class MainActivity extends Activity {
                         info[0] = null;
                     }
                 },
-                () -> menuCompartido(u, nombre, info[0], muchos), this::mostrarMenu);
+                () -> menuCompartido(u, nombre, info[0], muchos, false), this::mostrarMenu);
     }
 
     /** Atiende fotos o imágenes que otra aplicación compartió con Estudio: se usan en un video. */
@@ -1380,9 +1422,10 @@ public class MainActivity extends Activity {
     }
 
     private void menuCompartido(final Uri u, final String nombre, final Video.Info info,
-            boolean muchos) {
+            boolean muchos, boolean elegido) {
         nuevaPantalla("Archivo recibido", this::mostrarMenu);
-        String t = "Recibí " + (info != null ? "el video " : "el audio ") + nombre + "."
+        String t = (elegido ? "Elegiste " : "Recibí ") + (info != null ? "el video " : "el audio ")
+                + nombre + "."
                 + (muchos ? " Compartiste varios archivos; por ahora uso solo el primero." : "")
                 + " ¿Qué quieres hacer con él?";
         texto(t);
@@ -4541,6 +4584,1402 @@ public class MainActivity extends Activity {
         encabezado("Transcribir");
         trBloqueEjecutar(this::trManual);
         boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // DESCRIBIR UNA IMAGEN Y HACERLE PREGUNTAS (versión 1.0)
+    // =====================================================================
+
+    /** Idioma que oye el micrófono al preguntar, según el idioma elegido para la descripción. */
+    private static final String[] DS_VOZ = {"es-MX", "en-US", "pt-BR", "fr-FR"};
+
+    private void dsReiniciar() {
+        dsUri = null;
+        dsNombre = null;
+        dsTexto = null;
+        dsConversacion = null;
+        dsPreguntas.clear();
+    }
+
+    private void dsBloqueImagen(final Runnable refrescar) {
+        if (dsUri != null) texto("Imagen: " + dsNombre + ".");
+        else texto("Todavía no elegiste la imagen.");
+        boton(dsUri != null ? "Cambiar la imagen" : "Elegir la imagen", () ->
+                elegirOrigenImagenes(false, uris -> {
+                    Uri u = uris.get(0);
+                    dsReiniciar();
+                    dsUri = u;
+                    dsNombre = nombreDe(u);
+                    aviso("Imagen elegida: " + dsNombre);
+                    refrescar.run();
+                }));
+    }
+
+    private void dsBloqueOpciones() {
+        ciclo("Nivel de detalle", new String[] {"Breve, una o dos frases", "Detallada"},
+                () -> prefs.getInt("desc_detalle", 0),
+                v -> prefs.edit().putInt("desc_detalle", v).apply());
+        ciclo("Idioma de la descripción y de las respuestas", Gemini.NOMBRES_IDIOMA_DESCRIPCION,
+                () -> prefs.getInt("desc_idioma", 0),
+                v -> prefs.edit().putInt("desc_idioma", v).apply());
+    }
+
+    private String dsTextoAviso() {
+        return "Para describirla, la aplicación envía la imagen a Gemini, de Google, con tu clave. "
+                + "La descripción usa una solicitud del cupo de tu clave, y cada pregunta que hagas "
+                + "después usa otra. Con el nivel gratuito, Google puede usar lo que envías para "
+                + "mejorar sus productos, así que no envíes imágenes privadas o confidenciales. "
+                + "Gemini no identifica a las personas por su cara. La descripción y las respuestas "
+                + "pueden tener errores: revísalas antes de confiar en ellas.";
+    }
+
+    private void dsBloqueEjecutar(final Runnable volverAqui) {
+        if (dsUri == null) {
+            texto("Primero elige la imagen.");
+            return;
+        }
+        boton("Describir la imagen", () -> conClave(() -> dsDescribir(volverAqui), volverAqui));
+    }
+
+    private void dsDescribir(final Runnable volverAqui) {
+        final Uri u = dsUri;
+        final String clave = claveGemini();
+        final int detalle = prefs.getInt("desc_detalle", 0);
+        final int idioma = prefs.getInt("desc_idioma", 0);
+        final JSONArray conversacion = new JSONArray();
+        final String[] resultado = new String[1];
+        trabajar("Describiendo la imagen",
+                "Estoy enviando la imagen a Gemini. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    String[] modelos = Gemini.orden(clave, true);
+                    resultado[0] = Gemini.describirYConversar(this, u, clave, modelos, detalle,
+                            idioma, conversacion, c);
+                    p.porcentaje(100);
+                },
+                () -> {
+                    dsTexto = resultado[0];
+                    dsConversacion = conversacion;
+                    dsPreguntas.clear();
+                    dsResultado(true);
+                },
+                volverAqui);
+    }
+
+    private void dsPreguntar(final String pregunta) {
+        if (dsConversacion == null) return;
+        final String clave = claveGemini();
+        final int idioma = prefs.getInt("desc_idioma", 0);
+        final JSONArray conversacion = dsConversacion;
+        final String[] respuesta = new String[1];
+        trabajar("Preguntándole a Gemini",
+                "Estoy enviando tu pregunta a Gemini. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    String[] modelos = Gemini.orden(clave, true);
+                    respuesta[0] = Gemini.preguntarSobreImagen(clave, modelos, conversacion,
+                            pregunta, idioma, c);
+                    p.porcentaje(100);
+                },
+                () -> {
+                    dsPreguntas.add(new String[] {pregunta, respuesta[0]});
+                    dsResultado(true);
+                },
+                () -> dsResultado(false));
+    }
+
+    private void copiarTexto(String etiqueta, String t) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText(etiqueta, t));
+            aviso("Copiado.");
+        } catch (Exception e) {
+            aviso("No pude copiar el texto.");
+        }
+    }
+
+    private void compartirTexto(String t) {
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TEXT, t);
+        try {
+            startActivity(Intent.createChooser(i, "Compartir"));
+        } catch (ActivityNotFoundException e) {
+            aviso("No encontré una aplicación para compartir.");
+        }
+    }
+
+    /** Deja el foco del lector de pantalla en una vista, esperando a que TalkBack termine de moverlo. */
+    private void enfocarVista(final View destino) {
+        final int id = pantallaId;
+        final long[] esperas = {500, 1000, 1700};
+        for (long espera : esperas) {
+            contenido.postDelayed(() -> {
+                if (id != pantallaId || destino.getParent() == null) return;
+                for (int i = 1; i < contenido.getChildCount(); i++) {
+                    View v = contenido.getChildAt(i);
+                    if (v != destino && v.isAccessibilityFocused()) return;
+                }
+                if (!destino.isAccessibilityFocused()) {
+                    destino.requestFocus();
+                    destino.performAccessibilityAction(
+                            AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+                }
+            }, espera);
+        }
+    }
+
+    private void dsResultado(boolean enfocarNuevo) {
+        if (enfocarNuevo) focoTitulo = null;
+        nuevaPantalla("Descripción de la imagen", this::mostrarMenu);
+        texto("Imagen: " + dsNombre + ".");
+        encabezado("Descripción");
+        final TextView descripcion = texto(dsTexto == null ? "" : dsTexto);
+        View aEnfocar = descripcion;
+        boton("Copiar la descripción", () -> copiarTexto("Descripción", dsTexto));
+        boton("Compartir la descripción como texto", () -> compartirTexto(dsTexto));
+        if (!dsPreguntas.isEmpty()) {
+            encabezado("Preguntas y respuestas");
+            for (int i = 0; i < dsPreguntas.size(); i++) {
+                String[] par = dsPreguntas.get(i);
+                texto("Pregunta " + (i + 1) + ": " + par[0]);
+                aEnfocar = texto("Respuesta " + (i + 1) + ": " + par[1]);
+            }
+            boton("Copiar la última respuesta", () ->
+                    copiarTexto("Respuesta", dsPreguntas.get(dsPreguntas.size() - 1)[1]));
+        }
+        encabezado(dsPreguntas.isEmpty() ? "Preguntarle algo a Gemini sobre la imagen"
+                : "Hacer otra pregunta");
+        final int idioma = Math.max(0, Math.min(DS_VOZ.length - 1, prefs.getInt("desc_idioma", 0)));
+        final EditText campo = campoNombre("Escribe tu pregunta sobre la imagen", "");
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Enviar la pregunta escrita", () -> {
+            String q = campo.getText().toString().trim();
+            if (q.isEmpty()) {
+                estado.setText("Primero escribe tu pregunta.");
+                return;
+            }
+            dsPreguntar(q);
+        });
+        boton("Hacer la pregunta hablando, con el micrófono", () ->
+                dictar("Di tu pregunta sobre la imagen", DS_VOZ[idioma], this::dsPreguntar));
+        boton("Describir otra imagen", () -> {
+            dsReiniciar();
+            empezar(this::dsPasoImagen, this::dsManual);
+        });
+        boton("Volver al menú", this::mostrarMenu);
+        guia(dsPreguntas.isEmpty() ? "Listo, la descripción está en pantalla."
+                : "Listo, la respuesta está en pantalla.");
+        if (enfocarNuevo) enfocarVista(aEnfocar);
+    }
+
+    /** Abre el reconocimiento de voz del teléfono y entrega lo que la persona dijo. */
+    private void dictar(String indicacion, String idioma, Consumer<String> alOir) {
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, idioma);
+        i.putExtra(RecognizerIntent.EXTRA_PROMPT, indicacion);
+        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        alDictar = alOir;
+        try {
+            startActivityForResult(i, PEDIDO_DICTADO);
+        } catch (ActivityNotFoundException e) {
+            alDictar = null;
+            aviso("Este teléfono no tiene reconocimiento de voz. Escribe en su lugar.");
+        }
+    }
+
+    // ----- Pasos guiados -----
+
+    private void dsInicio() {
+        nuevaPantalla("Describir una imagen", this::mostrarMenu);
+        String t = "Vamos a describir una imagen con Gemini y, si quieres, a hacerle preguntas, por "
+                + "ejemplo qué dice un cartel o de qué color es algo. Te guiaré paso a paso: elegir "
+                + "la imagen, elegir el detalle, revisar el aviso y tu clave, y describir.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::dsPasoImagen);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void dsPasoImagen() {
+        nuevaPantalla("Paso 1: la imagen", this::dsInicio);
+        String t = "Elige la imagen que quieres describir, desde Fotos o desde Archivos. Si marcas "
+                + "varias, uso solo la primera.";
+        texto(t);
+        guia(t);
+        dsBloqueImagen(this::dsPasoImagen);
+        if (dsUri != null) boton("Siguiente: detalle e idioma", this::dsPasoOpciones);
+        boton("Atrás", this::dsInicio);
+    }
+
+    private void dsPasoOpciones() {
+        nuevaPantalla("Paso 2: detalle e idioma", this::dsPasoImagen);
+        String t = "Elige si la descripción es breve o detallada, y en qué idioma quieres la "
+                + "descripción y las respuestas.";
+        texto(t);
+        guia(t);
+        dsBloqueOpciones();
+        boton("Siguiente: aviso y clave", this::dsPasoClave);
+        boton("Atrás", this::dsPasoImagen);
+    }
+
+    private void dsPasoClave() {
+        nuevaPantalla("Paso 3: aviso y clave", this::dsPasoOpciones);
+        String t = dsTextoAviso();
+        texto(t);
+        guia(t);
+        claveBloque(this::dsPasoClave);
+        boton("Siguiente: describir", this::dsPasoDescribir);
+        boton("Atrás", this::dsPasoOpciones);
+    }
+
+    private void dsPasoDescribir() {
+        nuevaPantalla("Paso 4: describir", this::dsPasoClave);
+        String t = "Último paso. Toca el botón para describir la imagen. Al terminar podrás copiar el "
+                + "texto y hacerle preguntas a Gemini, escribiendo o hablando.";
+        texto(t);
+        guia(t);
+        dsBloqueEjecutar(this::dsPasoDescribir);
+        boton("Atrás", this::dsPasoClave);
+    }
+
+    // ----- Modo manual -----
+
+    private void dsManual() {
+        nuevaPantalla("Describir imagen, modo manual", this::mostrarMenu);
+        texto("En modo manual tienes todas las opciones en esta pantalla, sin pasos guiados.");
+        encabezado("Imagen");
+        dsBloqueImagen(this::dsManual);
+        if (dsUri == null) {
+            texto("Cuando elijas la imagen, aparecerán los demás ajustes.");
+            boton("Volver al menú", this::mostrarMenu);
+            return;
+        }
+        encabezado("Detalle e idioma");
+        dsBloqueOpciones();
+        encabezado("Aviso y clave");
+        texto(dsTextoAviso());
+        claveBloque(this::dsManual);
+        encabezado("Describir");
+        dsBloqueEjecutar(this::dsManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // COMANDO DE VOZ (versión 1.0, sugerencia de Style)
+    // =====================================================================
+
+    /** Lo que hace cada comando, en el mismo orden que CV_CLAVES y que cvEjecutar. */
+    private static final String[] CV_AYUDA = {
+        "Abrir archivos: abre el administrador de archivos del teléfono para que elijas un audio o "
+                + "un video, y después eliges qué hacer con él.",
+        "Elegir un video: abre el administrador de archivos para elegir un video.",
+        "Describir una imagen: describe una imagen con Gemini y te deja hacerle preguntas.",
+        "Grabar: graba un audio con el micrófono.",
+        "Mezclar: mezcla un audio con música de fondo.",
+        "Convertir un video en audio.",
+        "Agregar un audio a un video del teléfono.",
+        "Crear un video con audio e imágenes.",
+        "Cambiar la voz: efectos de voz y ecualizador.",
+        "Transcribir: pasa un audio a texto.",
+        "Proyectos: abre tus proyectos de video guardados.",
+        "Clave: pone o cambia tu clave de Gemini.",
+        "Asistente: ajustes del asistente y de su voz.",
+        "Canales: enlaces de la comunidad.",
+        "Actualizaciones: busca una versión nueva de la aplicación.",
+        "Acerca de: datos de la aplicación.",
+        "Menú: vuelve al menú principal.",
+        "Salir: cierra la aplicación.",
+        "Unir: une varios videos del teléfono en uno solo.",
+        "ElevenLabs o generar un efecto: crea un efecto de sonido a partir de una descripción.",
+        "Mis efectos o efectos de sonido: pone tus efectos de sonido en momentos exactos de un audio."
+    };
+
+    /** Palabras que activan cada comando, sin acentos ni mayúsculas. El primero que coincide gana. */
+    private static final String[][] CV_CLAVES = {
+        {"gestor de archivos", "abrir archivo", "abre archivo", "abre el gestor", "abrir el gestor",
+            "abrir gestor", "elegir audio", "elegir un audio", "elegir archivo", "elegir un archivo",
+            "buscar audio", "buscar un audio", "buscar archivo", "abrir audio", "abrir un audio"},
+        {"elegir video", "elegir un video", "buscar video", "buscar un video", "abrir video",
+            "abrir un video"},
+        {"describ"},
+        {"grabar", "grabacion", "grabadora"},
+        {"mezcl", "musica de fondo"},
+        {"convertir", "video en audio", "extraer el audio", "extraer audio"},
+        {"agregar audio", "agregar un audio", "anadir audio", "anadir un audio", "ponerle audio",
+            "audio a un video", "audio a este video"},
+        {"crear video", "crear un video", "hacer video", "hacer un video", "video con imagenes",
+            "video con audio", "video con fotos"},
+        {"cambiar la voz", "cambiar voz", "efecto de voz", "efectos de voz", "ecualizador", "ardilla",
+            "gigante", "robot",
+            "armonia"},
+        {"transcrib", "pasar a texto", "audio a texto"},
+        {"proyecto"},
+        {"clave"},
+        {"asistente"},
+        {"canales", "comunidad"},
+        {"actualiz"},
+        {"acerca"},
+        {"menu principal", "menu", "pantalla principal", "inicio"},
+        {"salir", "cerrar la aplicacion", "cerrar aplicacion"},
+        {"unir", "juntar", "combinar"},
+        {"elevenlabs", "eleven labs", "generar efecto", "crear efecto", "inventar efecto"},
+        {"mis efectos", "efectos de sonido", "poner efecto", "colocar efecto", "agregar efecto"}
+    };
+
+    private static String normalizar(String s) {
+        String n = Normalizer.normalize(s.toLowerCase(Locale.forLanguageTag("es")),
+                Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+        return n.replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    private void mostrarComandos() {
+        nuevaPantalla("Comando de voz", this::mostrarMenu);
+        String t = "Di o escribe lo que quieres hacer. Por ejemplo: abrir archivos, grabar, mezclar, "
+                + "crear un video, transcribir o describir una imagen. Con abrir archivos se abre el "
+                + "administrador de archivos del teléfono para que elijas un audio o un video, y "
+                + "después eliges qué hacer con él.";
+        texto(t);
+        guia(t);
+        boton("Hablar un comando", () ->
+                dictar("Di un comando, por ejemplo: abrir archivos", "es-MX", this::cvEntender));
+        final EditText campo = campoNombre("O escribe el comando", "");
+        boton("Ejecutar el comando escrito", () -> cvEntender(campo.getText().toString()));
+        encabezado("Comandos que entiendo");
+        for (String a : CV_AYUDA) texto(a);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void cvEntender(String dicho) {
+        String n = normalizar(dicho == null ? "" : dicho);
+        if (!n.isEmpty()) {
+            for (int i = 0; i < CV_CLAVES.length; i++) {
+                for (String k : CV_CLAVES[i]) {
+                    if (n.contains(k)) {
+                        cvEjecutar(i);
+                        return;
+                    }
+                }
+            }
+        }
+        nuevaPantalla("No entendí el comando", this::mostrarComandos);
+        String t = n.isEmpty() ? "No escuché ningún comando."
+                : "Escuché: " + dicho.trim() + ". No sé qué hacer con eso.";
+        t += " Prueba con abrir archivos, grabar, mezclar, crear un video, transcribir o describir "
+                + "una imagen.";
+        texto(t);
+        guia(t);
+        boton("Hablar otro comando", () ->
+                dictar("Di un comando, por ejemplo: abrir archivos", "es-MX", this::cvEntender));
+        boton("Ver todos los comandos", this::mostrarComandos);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void cvEjecutar(int i) {
+        switch (i) {
+            case 0:
+                cvElegirArchivo(false);
+                break;
+            case 1:
+                cvElegirArchivo(true);
+                break;
+            case 2:
+                entrar(this::dsInicio, this::dsManual);
+                break;
+            case 3:
+                entrar(this::grInicio, this::grManual);
+                break;
+            case 4:
+                entrar(this::mzInicio, this::mzManual);
+                break;
+            case 5:
+                entrar(this::eaInicio, this::eaManual);
+                break;
+            case 6:
+                entrar(this::avInicio, this::avManual);
+                break;
+            case 7:
+                entrar(this::vdInicio, this::vdManual);
+                break;
+            case 8:
+                entrar(this::vzInicio, this::vzManual);
+                break;
+            case 9:
+                entrar(this::trInicio, this::trManual);
+                break;
+            case 10:
+                mostrarProyectos();
+                break;
+            case 11:
+                mostrarClave(this::mostrarMenu, this::mostrarMenu);
+                break;
+            case 12:
+                mostrarAsistente();
+                break;
+            case 13:
+                mostrarCanales();
+                break;
+            case 14:
+                buscarActualizaciones();
+                break;
+            case 15:
+                mostrarAcerca();
+                break;
+            case 16:
+                mostrarMenu();
+                break;
+            case 18:
+                entrar(this::uvInicio, this::uvManual);
+                break;
+            case 19:
+                entrar(this::gsInicio, this::gsManual);
+                break;
+            case 20:
+                entrar(this::efInicio, this::efManual);
+                break;
+            default:
+                pedirSalir();
+                break;
+        }
+    }
+
+    /** Abre el administrador de archivos del teléfono y, con lo elegido, ofrece qué hacer. */
+    private void cvElegirArchivo(boolean video) {
+        aviso(video ? "Abriendo los archivos del teléfono. Elige un video."
+                : "Abriendo los archivos del teléfono. Elige un audio o un video.");
+        elegirArchivo(video ? PEDIDO_VIDEO : PEDIDO_AUDIO_VIDEO, video ? "video/*" : "audio/*",
+                false, uris -> ofrecerArchivo(uris.get(0)));
+    }
+
+    /** Mira si el archivo elegido trae imagen (es un video) y muestra lo que se puede hacer con él. */
+    private void ofrecerArchivo(final Uri u) {
+        final String nombre = nombreDe(u);
+        final Video.Info[] info = new Video.Info[1];
+        trabajar("Revisando el archivo elegido", "Estoy leyendo los datos de " + nombre + ".",
+                (p, c) -> {
+                    try {
+                        info[0] = Video.info(this, u);
+                    } catch (Exception e) {
+                        info[0] = null;
+                    }
+                },
+                () -> menuCompartido(u, nombre, info[0], false, true), this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // MIS EFECTOS: EFECTOS DE SONIDO PROPIOS EN MOMENTOS EXACTOS (versión 1.0)
+    // =====================================================================
+
+    private static final int PEDIDO_EFECTO_PROPIO = 11;
+    private static final long EF_MAX_MARCOS = 60L * Audio.HZ; // cada efecto dura hasta 60 segundos
+
+    /** Un efecto de la biblioteca puesto en un momento del audio. */
+    private static final class Colocado {
+        String efecto;
+        double seg = 0;
+        int vol = 100;
+    }
+
+    private String efNombre;
+    private File efPcm;
+    private long efMarcos;
+    private final ArrayList<Colocado> efColocados = new ArrayList<>();
+    private String efNombreSalida = "Audio con efectos";
+    private int efFormato = 0;
+
+    private File efDir() {
+        File d = new File(getFilesDir(), "efectos");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    /** Los efectos guardados en Mis efectos, en orden alfabético. */
+    private File[] efLista() {
+        File[] l = efDir().listFiles((dir, n) -> n.endsWith(".pcm"));
+        if (l == null) return new File[0];
+        Arrays.sort(l, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        return l;
+    }
+
+    private static String efNombreDe(File f) {
+        String n = f.getName();
+        return n.endsWith(".pcm") ? n.substring(0, n.length() - 4) : n;
+    }
+
+    private String[] efNombres() {
+        File[] l = efLista();
+        String[] r = new String[l.length];
+        for (int i = 0; i < l.length; i++) r[i] = efNombreDe(l[i]);
+        return r;
+    }
+
+    private static String efSegundos(double s) {
+        int m = (int) (s / 60);
+        double r = s - m * 60;
+        return m + ":" + String.format(Locale.US, "%04.1f", r);
+    }
+
+    private void efReiniciar() {
+        efPcm = null;
+        efNombre = null;
+        efMarcos = 0;
+        efColocados.clear();
+        efNombreSalida = "Audio con efectos";
+    }
+
+    // ----- Audio base -----
+
+    private void efBloqueAudio(final Runnable refrescar) {
+        boolean hay = efPcm != null;
+        if (hay) texto("Audio: " + efNombre + ". Dura " + duracion(efMarcos) + ".");
+        else texto("Todavía no elegiste el audio.");
+        boton(hay ? "Cambiar el audio" : "Elegir el audio", () ->
+                elegirArchivo(PEDIDO_VOZ_EFECTO, "audio/*", false, uris ->
+                        efCargar(uris.get(0), nombreDe(uris.get(0)), refrescar, refrescar)));
+    }
+
+    private void efCargar(final Uri u, final String nombre, final Runnable alTerminar,
+            final Runnable atras) {
+        final File pcm = cache("efectos_audio.pcm");
+        prepararAudio(u, nombre, pcm, marcos -> {
+            efNombre = nombre;
+            efPcm = pcm;
+            efMarcos = marcos;
+            efColocados.clear();
+            int punto = nombre.lastIndexOf('.');
+            efNombreSalida = (punto > 0 ? nombre.substring(0, punto) : nombre) + " con efectos";
+            alTerminar.run();
+        }, atras);
+    }
+
+    // ----- Biblioteca: Mis efectos -----
+
+    private void efBloqueBiblioteca(final Runnable refrescar) {
+        final String[] nombres = efNombres();
+        if (nombres.length == 0) {
+            texto("Mis efectos está vacío. Agrega audios cortos, de hasta 60 segundos cada uno: un "
+                    + "aplauso, una risa, una campanita. Se guardan dentro de la aplicación.");
+        } else {
+            texto("En Mis efectos tienes " + nombres.length
+                    + (nombres.length == 1 ? " efecto." : " efectos.")
+                    + " Toca uno para escucharlo o quitarlo.");
+        }
+        boton("Agregar efectos desde mi teléfono", () ->
+                elegirArchivo(PEDIDO_EFECTO_PROPIO, "audio/*", true, uris ->
+                        efAgregar(uris, refrescar)));
+        for (final String n : nombres) {
+            boton("Efecto: " + n, () -> efOpciones(n, refrescar));
+        }
+    }
+
+    private void efAgregar(final List<Uri> uris, final Runnable refrescar) {
+        final List<String> largos = new ArrayList<>();
+        final List<String> fallas = new ArrayList<>();
+        final int[] buenos = {0};
+        trabajar("Guardando los efectos",
+                "Estoy leyendo los audios para guardarlos en Mis efectos. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    int k = 0;
+                    for (Uri u : uris) {
+                        if (c.si()) throw new Audio.Cancelacion();
+                        String original = nombreDe(u);
+                        int punto = original.lastIndexOf('.');
+                        String base = nombreArchivo(punto > 0 ? original.substring(0, punto)
+                                : original, "Efecto");
+                        File destino = new File(efDir(), base + ".pcm");
+                        int n = 2;
+                        while (destino.exists()) destino = new File(efDir(), base + " " + (n++) + ".pcm");
+                        try {
+                            Audio.decodificar(this, u, destino, null, c);
+                            if (destino.length() / Audio.BYTES_MARCO > EF_MAX_MARCOS) {
+                                destino.delete();
+                                largos.add(original);
+                            } else {
+                                buenos[0]++;
+                            }
+                        } catch (Audio.Cancelacion e) {
+                            destino.delete();
+                            throw e;
+                        } catch (Exception e) {
+                            destino.delete();
+                            fallas.add(original);
+                        }
+                        k++;
+                        p.porcentaje(k * 100 / uris.size());
+                    }
+                },
+                () -> {
+                    refrescar.run();
+                    String m = "Guardé " + buenos[0] + (buenos[0] == 1 ? " efecto." : " efectos.");
+                    if (!largos.isEmpty()) {
+                        m += " No guardé por durar más de 60 segundos: " + String.join(", ", largos) + ".";
+                    }
+                    if (!fallas.isEmpty()) {
+                        m += " No pude leer: " + String.join(", ", fallas) + ".";
+                    }
+                    aviso(m);
+                    guia(m);
+                },
+                refrescar);
+    }
+
+    private void efOpciones(final String nombre, final Runnable regreso) {
+        final File f = new File(efDir(), nombre + ".pcm");
+        nuevaPantalla("Efecto: " + nombre, regreso);
+        texto("Dura " + String.format(Locale.US, "%.1f", f.length() / (double) Audio.BYTES_MARCO
+                / Audio.HZ).replace('.', ',') + " segundos.");
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar el efecto", () -> {
+            try {
+                final int id = pantallaId;
+                reproducir(Audio.tramo(f, 0, 61), () -> {
+                    if (id == pantallaId) estado.setText("Terminó el efecto.");
+                });
+                estado.setText("Escuchando el efecto.");
+            } catch (Exception e) {
+                estado.setText("No pude reproducir el efecto. " + textoError(e));
+            }
+        });
+        boton("Quitar este efecto de Mis efectos", () -> new AlertDialog.Builder(this)
+                .setTitle("¿Quitar el efecto " + nombre + "?")
+                .setMessage("Se borra de Mis efectos. Los efectos ya colocados en un audio con este "
+                        + "nombre se quitan también.")
+                .setPositiveButton("Quitar", (d, w) -> {
+                    f.delete();
+                    for (int i = efColocados.size() - 1; i >= 0; i--) {
+                        if (efColocados.get(i).efecto.equals(nombre)) efColocados.remove(i);
+                    }
+                    aviso("Efecto quitado.");
+                    regreso.run();
+                })
+                .setNegativeButton("Cancelar", null)
+                .show());
+        boton("Volver", regreso);
+    }
+
+    // ----- Colocar efectos en el audio -----
+
+    private static final class EfArreglos {
+        File[] archivos;
+        double[] segundos;
+        int[] volumenes;
+    }
+
+    private EfArreglos efArreglos(List<Colocado> lista) {
+        EfArreglos a = new EfArreglos();
+        a.archivos = new File[lista.size()];
+        a.segundos = new double[lista.size()];
+        a.volumenes = new int[lista.size()];
+        for (int i = 0; i < lista.size(); i++) {
+            Colocado c = lista.get(i);
+            a.archivos[i] = new File(efDir(), c.efecto + ".pcm");
+            a.segundos[i] = c.seg;
+            a.volumenes[i] = c.vol;
+        }
+        return a;
+    }
+
+    private void efBloqueColocar(final Runnable refrescar) {
+        int n = efColocados.size();
+        texto(n == 0 ? "Todavía no colocaste ningún efecto en el audio."
+                : "Tienes " + n + (n == 1 ? " efecto colocado." : " efectos colocados.")
+                + " Toca uno para cambiar el momento, el volumen o quitarlo.");
+        boton("Colocar un efecto en un momento exacto", () -> efColocar(-1, refrescar));
+        for (int i = 0; i < n; i++) {
+            final int idx = i;
+            Colocado c = efColocados.get(i);
+            boton("Efecto " + (i + 1) + ": " + c.efecto + ", en " + efSegundos(c.seg) + ", volumen "
+                    + c.vol + " por ciento", () -> efColocar(idx, refrescar));
+        }
+    }
+
+    private void efColocar(final int idx, final Runnable regreso) {
+        final String[] nombres = efNombres();
+        if (nombres.length == 0) {
+            aviso("Primero agrega efectos a Mis efectos.");
+            return;
+        }
+        final Colocado c = new Colocado();
+        if (idx >= 0) {
+            Colocado o = efColocados.get(idx);
+            c.efecto = o.efecto;
+            c.seg = o.seg;
+            c.vol = o.vol;
+        } else {
+            c.efecto = nombres[0];
+        }
+        nuevaPantalla(idx < 0 ? "Colocar un efecto" : "Cambiar un efecto colocado", regreso);
+        texto("Elige el efecto, escribe el momento exacto del audio en que debe sonar y ajusta el "
+                + "volumen. El audio dura " + formatoTiempo(efMarcos) + ".");
+        final TextView etiqueta = texto("Efecto: " + c.efecto + ".");
+        etiqueta.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Elegir otro efecto", () -> new AlertDialog.Builder(this)
+                .setTitle("Elige el efecto")
+                .setItems(nombres, (d, k) -> {
+                    c.efecto = nombres[k];
+                    etiqueta.setText("Efecto: " + nombres[k] + ".");
+                })
+                .setNegativeButton("Cancelar", null)
+                .show());
+        final EditText campo = campoNombre("Momento en que suena. Escribe minutos y segundos, por "
+                + "ejemplo 0:12 o 1:05,5. También sirve solo segundos: 12,5", efSegundos(c.seg));
+        ajustador("Volumen del efecto", () -> c.vol, " por ciento", "Bajar el volumen",
+                "Subir el volumen", () -> c.vol = Math.max(10, c.vol - 10),
+                () -> c.vol = Math.min(200, c.vol + 10), null);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        final Runnable leer = () -> {
+            double s = leerTiempo(campo.getText().toString());
+            if (s < 0 || s > efMarcos / (double) Audio.HZ) {
+                estado.setText("No entendí el momento, o pasa del final del audio. Escríbelo como "
+                        + "0:12 o 12,5, dentro de " + formatoTiempo(efMarcos) + ".");
+                c.seg = -1;
+            } else {
+                c.seg = s;
+            }
+        };
+        boton("Escuchar el efecto en ese momento", () -> {
+            leer.run();
+            if (c.seg < 0) return;
+            List<Colocado> lista = new ArrayList<>(efColocados);
+            if (idx >= 0) lista.set(idx, c);
+            else lista.add(c);
+            final EfArreglos a = efArreglos(lista);
+            final int cual = idx >= 0 ? idx : lista.size() - 1;
+            final File pcm = efPcm;
+            final int id = pantallaId;
+            detenerVista();
+            estado.setText("Preparando la vista previa.");
+            new Thread(() -> {
+                short[] datos = null;
+                String error = null;
+                try {
+                    datos = Audio.vistaPreviaEfectos(pcm, a.archivos, a.segundos, a.volumenes, cual);
+                } catch (Throwable e) {
+                    error = textoError(e);
+                }
+                final short[] d = datos;
+                final String falla = error;
+                runOnUiThread(() -> {
+                    if (id != pantallaId) return;
+                    if (falla != null) {
+                        estado.setText(falla);
+                        return;
+                    }
+                    estado.setText("Escuchando el efecto en su lugar.");
+                    reproducir(d, () -> {
+                        if (id == pantallaId) estado.setText("Terminó la vista previa.");
+                    });
+                });
+            }).start();
+        });
+        boton("Guardar este efecto colocado", () -> {
+            leer.run();
+            if (c.seg < 0) return;
+            if (idx >= 0) efColocados.set(idx, c);
+            else efColocados.add(c);
+            Collections.sort(efColocados, (a, b) -> Double.compare(a.seg, b.seg));
+            regreso.run();
+        });
+        if (idx >= 0) {
+            boton("Quitar este efecto del audio", () -> {
+                efColocados.remove(idx);
+                regreso.run();
+            });
+        }
+        boton("Cancelar", regreso);
+    }
+
+    // ----- Guardar -----
+
+    private void efBloqueExportar(final Runnable volverAqui) {
+        if (efColocados.isEmpty()) {
+            texto("Coloca al menos un efecto para poder guardar el audio.");
+            return;
+        }
+        texto("Se guarda el audio completo con los " + efColocados.size()
+                + (efColocados.size() == 1 ? " efecto" : " efectos")
+                + " en sus momentos. Si un efecto se pasa del final, el audio se alarga.");
+        final EditText nombre = campoNombre("Nombre del archivo", efNombreSalida);
+        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
+                "WAV, sin compresión: pesa mucho"}, () -> efFormato, v -> efFormato = v);
+        boton("Guardar el audio con los efectos", () -> {
+            efNombreSalida = nombre.getText().toString();
+            efExportar(volverAqui);
+        });
+    }
+
+    private void efExportar(final Runnable volverAqui) {
+        final boolean wav = efFormato == 1;
+        final String nombre = nombreArchivo(efNombreSalida, "Audio con efectos")
+                + (wav ? ".wav" : ".m4a");
+        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+        final File tmp = cache(wav ? "efectos_salida.wav" : "efectos_salida.m4a");
+        final File pcm = efPcm;
+        final EfArreglos a = efArreglos(efColocados);
+        final Uri[] resultado = new Uri[1];
+        trabajar("Poniendo los efectos",
+                "Estoy colocando los efectos en tu audio y guardándolo. Puede tardar un poco si es "
+                        + "largo. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmp.delete();
+                        Audio.exportarEfectos(pcm, a.archivos, a.segundos, a.volumenes, wav, tmp, p, c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                    } finally {
+                        tmp.delete();
+                    }
+                },
+                () -> efResultado(resultado[0], nombre, mime), volverAqui);
+    }
+
+    private void efResultado(final Uri uri, String nombre, final String mime) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        ultimaMezclaUri = uri;
+        ultimaMezclaNombre = guardado;
+        nuevaPantalla("Audio guardado", this::mostrarMenu);
+        String t = "Tu audio se guardó en la carpeta Música, dentro de la carpeta " + Audio.CARPETA
+                + ", con el nombre " + guardado + ".";
+        texto(t);
+        guia("Listo. " + t);
+        boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
+        boton("Compartir el audio", () -> compartir(uri, mime));
+        boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
+        boton("Ponerlo como audio de un video del teléfono", () ->
+                avCargarAudio(uri, guardado, this::avDespuesDeAudio, this::mostrarMenu));
+        boton("Cambiar los efectos de este audio", () ->
+                empezar(this::efPasoColocar, this::efManual));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // ----- Pasos guiados -----
+
+    private void efInicio() {
+        nuevaPantalla("Efectos de sonido en un audio", this::mostrarMenu);
+        String t = "Vamos a poner tus propios efectos de sonido, como un aplauso, una risa o una "
+                + "campanita, en momentos exactos de un audio. Los efectos que subas se guardan en "
+                + "Mis efectos y los puedes usar cuando quieras. Te guiaré paso a paso: el audio, "
+                + "Mis efectos, colocar los efectos y guardar. Si quieres los efectos en un video, "
+                + "guarda el audio y después ponlo como audio del video.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::efPasoAudio);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void efPasoAudio() {
+        nuevaPantalla("Paso 1: el audio", this::efInicio);
+        String t = "Elige el audio al que quieres agregar efectos. Puede ser MP3, M4A, WAV u otros "
+                + "formatos.";
+        texto(t);
+        guia(t);
+        efBloqueAudio(this::efPasoAudio);
+        if (efPcm != null) boton("Siguiente: Mis efectos", this::efPasoBiblioteca);
+        boton("Atrás", this::efInicio);
+    }
+
+    private void efPasoBiblioteca() {
+        nuevaPantalla("Paso 2: Mis efectos", this::efPasoAudio);
+        String t = "Aquí están tus efectos de sonido. Agrega los que quieras desde tu teléfono; cada "
+                + "uno puede durar hasta 60 segundos.";
+        texto(t);
+        guia(t);
+        efBloqueBiblioteca(this::efPasoBiblioteca);
+        if (efLista().length > 0) boton("Siguiente: colocar los efectos", this::efPasoColocar);
+        boton("Atrás", this::efPasoAudio);
+    }
+
+    private void efPasoColocar() {
+        nuevaPantalla("Paso 3: colocar los efectos", this::efPasoBiblioteca);
+        String t = "Coloca cada efecto en el momento exacto del audio. Puedes escuchar cómo queda "
+                + "antes de guardarlo.";
+        texto(t);
+        guia(t);
+        efBloqueColocar(this::efPasoColocar);
+        if (!efColocados.isEmpty()) boton("Siguiente: guardar", this::efPasoGuardar);
+        boton("Atrás", this::efPasoBiblioteca);
+    }
+
+    private void efPasoGuardar() {
+        nuevaPantalla("Paso 4: guardar", this::efPasoColocar);
+        String t = "Último paso. Elige el nombre y el formato, y guarda el audio con los efectos.";
+        texto(t);
+        guia(t);
+        efBloqueExportar(this::efPasoGuardar);
+        boton("Atrás", this::efPasoColocar);
+    }
+
+    // ----- Modo manual -----
+
+    private void efManual() {
+        nuevaPantalla("Efectos de sonido, modo manual", this::mostrarMenu);
+        texto("En modo manual tienes todas las opciones en esta pantalla, sin pasos guiados.");
+        encabezado("Audio");
+        efBloqueAudio(this::efManual);
+        if (efPcm == null) {
+            texto("Cuando elijas el audio, aparecerán los demás ajustes.");
+            boton("Volver al menú", this::mostrarMenu);
+            return;
+        }
+        encabezado("Mis efectos");
+        efBloqueBiblioteca(this::efManual);
+        encabezado("Efectos colocados");
+        efBloqueColocar(this::efManual);
+        encabezado("Guardar");
+        efBloqueExportar(this::efManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // UNIR VIDEOS DEL TELÉFONO (versión 1.0)
+    // =====================================================================
+
+    private final ArrayList<Unir.Clip> uvClips = new ArrayList<>();
+    private String uvNombreSalida = "Videos unidos";
+
+    private void uvReiniciar() {
+        uvClips.clear();
+        uvNombreSalida = "Videos unidos";
+    }
+
+    private double uvTotalSeg() {
+        double t = 0;
+        for (Unir.Clip c : uvClips) t += c.segundos();
+        return t;
+    }
+
+    private String uvProblema() {
+        String p = Unir.revisar(uvClips);
+        if (p.isEmpty()) return "";
+        return "No se pueden unir tal como están. " + p + " Quita ese video o elige otro grabado con "
+                + "la misma cámara y los mismos ajustes.";
+    }
+
+    private void uvBloqueVideos(final Runnable refrescar) {
+        int n = uvClips.size();
+        if (n == 0) {
+            texto("Todavía no elegiste videos. Elige dos o más; se unirán uno detrás de otro, sin "
+                    + "volver a comprimirlos, así que es rápido y no pierden calidad.");
+        } else {
+            texto("Tienes " + n + (n == 1 ? " video" : " videos") + ", que duran juntos "
+                    + Unir.texto(uvTotalSeg()) + ". Se unirán en este orden. Toca uno para moverlo o "
+                    + "quitarlo.");
+        }
+        boton(n == 0 ? "Elegir videos" : "Agregar más videos", () ->
+                elegirArchivo(PEDIDO_VIDEO, "video/*", true, uris -> uvAgregar(uris, refrescar)));
+        for (int i = 0; i < n; i++) {
+            final int idx = i;
+            Unir.Clip c = uvClips.get(i);
+            boton("Video " + (i + 1) + " de " + n + ": " + c.nombre + ", dura "
+                    + Unir.texto(c.segundos()), () -> uvOpciones(idx, refrescar));
+        }
+        String p = uvProblema();
+        if (!p.isEmpty()) texto("Aviso: " + p);
+    }
+
+    private void uvAgregar(final List<Uri> uris, final Runnable refrescar) {
+        final List<Unir.Clip> nuevos = new ArrayList<>();
+        final List<String> fallas = new ArrayList<>();
+        trabajar("Revisando los videos",
+                "Estoy leyendo el formato de cada video. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    int k = 0;
+                    for (Uri u : uris) {
+                        if (c.si()) throw new Audio.Cancelacion();
+                        String nombre = nombreDe(u);
+                        try {
+                            nuevos.add(Unir.leer(this, u, nombre));
+                        } catch (Exception e) {
+                            fallas.add(textoError(e));
+                        }
+                        k++;
+                        p.porcentaje(k * 100 / uris.size());
+                    }
+                },
+                () -> {
+                    uvClips.addAll(nuevos);
+                    refrescar.run();
+                    String m = "Agregué " + nuevos.size() + (nuevos.size() == 1 ? " video." : " videos.");
+                    if (!fallas.isEmpty()) m += " " + String.join(" ", fallas);
+                    aviso(m);
+                    guia(m);
+                },
+                refrescar);
+    }
+
+    private void uvOpciones(final int idx, final Runnable regreso) {
+        final Unir.Clip c = uvClips.get(idx);
+        nuevaPantalla("Video " + (idx + 1) + " de " + uvClips.size(), regreso);
+        texto("Archivo: " + c.nombre + ".");
+        texto("Dura " + Unir.texto(c.segundos()) + ". Tamaño: " + c.ancho + " por " + c.alto
+                + " píxeles. " + (c.conAudio ? "Tiene audio." : "No tiene audio."));
+        if (idx > 0) {
+            boton("Moverlo antes, al lugar " + idx, () -> {
+                Collections.swap(uvClips, idx, idx - 1);
+                uvOpciones(idx - 1, regreso);
+            });
+        }
+        if (idx < uvClips.size() - 1) {
+            boton("Moverlo después, al lugar " + (idx + 2), () -> {
+                Collections.swap(uvClips, idx, idx + 1);
+                uvOpciones(idx + 1, regreso);
+            });
+        }
+        boton("Quitar este video de la lista", () -> {
+            uvClips.remove(idx);
+            regreso.run();
+        });
+        boton("Volver", regreso);
+    }
+
+    private void uvBloqueExportar(final Runnable volverAqui) {
+        if (uvClips.size() < 2) {
+            texto("Elige al menos dos videos para poder unirlos.");
+            return;
+        }
+        String p = uvProblema();
+        if (!p.isEmpty()) {
+            texto(p);
+            return;
+        }
+        texto("Se unirán " + uvClips.size() + " videos, que duran juntos " + Unir.texto(uvTotalSeg())
+                + ". El video final ocupa casi lo mismo que todos los originales juntos, así que "
+                + "revisa que tengas espacio en el teléfono.");
+        final EditText nombre = campoNombre("Nombre del video", uvNombreSalida);
+        boton("Unir y guardar el video", () -> {
+            uvNombreSalida = nombre.getText().toString();
+            uvExportar(volverAqui);
+        });
+    }
+
+    private void uvExportar(final Runnable volverAqui) {
+        final List<Unir.Clip> lista = new ArrayList<>(uvClips);
+        final String nombre = nombreArchivo(uvNombreSalida, "Videos unidos") + ".mp4";
+        final File tmp = cache("unir_salida.mp4");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Uniendo los videos",
+                "Estoy copiando los videos uno detrás de otro. No se vuelven a comprimir, así que es "
+                        + "rápido. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmp.delete();
+                        Unir.unir(this, lista, tmp, escalar(p, 0, 90), c);
+                        p.porcentaje(95);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, "video/mp4", true);
+                    } finally {
+                        tmp.delete();
+                    }
+                },
+                () -> uvResultado(resultado[0], nombre), volverAqui);
+    }
+
+    private void uvResultado(final Uri uri, String nombre) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        nuevaPantalla("Video guardado", this::mostrarMenu);
+        String t = "Tu video se guardó en la carpeta Películas, dentro de la carpeta " + Audio.CARPETA
+                + ", con el nombre " + guardado + ".";
+        texto(t);
+        guia("Listo. " + t);
+        boton("Ver el video", () -> abrirArchivo(uri, "video/mp4"));
+        boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        boton("Unir otros videos", () -> {
+            uvReiniciar();
+            empezar(this::uvPasoVideos, this::uvManual);
+        });
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void uvInicio() {
+        nuevaPantalla("Unir videos", this::mostrarMenu);
+        String t = "Vamos a unir varios videos del teléfono en uno solo. Los videos se copian uno "
+                + "detrás de otro, sin volver a comprimirlos: es rápido y no pierden calidad. Para "
+                + "que se puedan unir, tienen que estar grabados con la misma cámara y los mismos "
+                + "ajustes, con el mismo tamaño. Te guiaré en dos pasos: elegir los videos y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::uvPasoVideos);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void uvPasoVideos() {
+        nuevaPantalla("Paso 1: los videos", this::uvInicio);
+        String t = "Elige los videos que quieres unir. Puedes marcar varios a la vez. Después puedes "
+                + "cambiar el orden: toca un video y muévelo antes o después.";
+        texto(t);
+        guia(t);
+        uvBloqueVideos(this::uvPasoVideos);
+        if (uvClips.size() >= 2 && uvProblema().isEmpty()) {
+            boton("Siguiente: guardar", this::uvPasoGuardar);
+        }
+        boton("Atrás", this::uvInicio);
+    }
+
+    private void uvPasoGuardar() {
+        nuevaPantalla("Paso 2: guardar", this::uvPasoVideos);
+        String t = "Último paso. Elige el nombre del video y únelos.";
+        texto(t);
+        guia(t);
+        uvBloqueExportar(this::uvPasoGuardar);
+        boton("Atrás", this::uvPasoVideos);
+    }
+
+    private void uvManual() {
+        nuevaPantalla("Unir videos, modo manual", this::mostrarMenu);
+        texto("En modo manual tienes todas las opciones en esta pantalla, sin pasos guiados.");
+        encabezado("Videos");
+        uvBloqueVideos(this::uvManual);
+        encabezado("Guardar");
+        uvBloqueExportar(this::uvManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // CREAR UN EFECTO DE SONIDO CON ELEVENLABS (versión 1.0)
+    // =====================================================================
+
+    private static final String[] GS_INFLUENCIAS = {"Libre: más variedad",
+        "Equilibrada", "Fiel: sigue la descripción al pie de la letra"};
+
+    private String gsDescripcion = "";
+    private int gsDuracion = 0; // posición en ElevenLabs.DURACIONES
+    private int gsInfluencia = 0; // posición en ElevenLabs.INFLUENCIAS
+    private boolean gsReescribir = true;
+    private String gsNombreSalida = "Efecto de sonido";
+
+    private String claveEl() {
+        String c = prefs.getString("el_clave", "");
+        return c == null ? "" : c.trim();
+    }
+
+    private void conClaveEl(Runnable siguiente, Runnable atras) {
+        if (claveEl().isEmpty()) mostrarClaveEl(siguiente, atras);
+        else siguiente.run();
+    }
+
+    private void gsBloqueClave(Runnable refrescar) {
+        String c = claveEl();
+        if (c.isEmpty()) {
+            texto("Todavía no has puesto tu clave de ElevenLabs.");
+        } else {
+            texto("Clave de ElevenLabs guardada. Termina en " + c.substring(Math.max(0, c.length() - 4))
+                    + ".");
+        }
+        boton(c.isEmpty() ? "Poner mi clave de ElevenLabs" : "Cambiar mi clave de ElevenLabs",
+                () -> mostrarClaveEl(refrescar, refrescar));
+    }
+
+    private void mostrarClaveEl(final Runnable alGuardar, final Runnable atras) {
+        nuevaPantalla("Clave de ElevenLabs", atras);
+        String t = "Para crear efectos de sonido, la aplicación usa ElevenLabs con tu propia clave. "
+                + "La clave se guarda solo en este teléfono y se envía únicamente a ElevenLabs. Se "
+                + "crea gratis en tu cuenta de ElevenLabs, en el apartado de claves de API.";
+        texto(t);
+        guia(t);
+        final String actual = claveEl();
+        if (!actual.isEmpty()) {
+            texto("Ya hay una clave guardada que termina en "
+                    + actual.substring(Math.max(0, actual.length() - 4))
+                    + ". Si escribes otra, reemplaza a la anterior.");
+        }
+        final EditText campo = campoNombre("Escribe o pega tu clave de ElevenLabs", "");
+        campo.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Guardar la clave", () -> {
+            String k = campo.getText().toString().trim();
+            if (k.length() < 20 || k.contains(" ")) {
+                estado.setText("La clave parece incompleta. Pégala completa, sin espacios.");
+                return;
+            }
+            prefs.edit().putString("el_clave", k).apply();
+            aviso("Clave guardada.");
+            alGuardar.run();
+        });
+        if (!actual.isEmpty()) {
+            boton("Borrar la clave guardada", () -> {
+                prefs.edit().remove("el_clave").apply();
+                mostrarClaveEl(alGuardar, atras);
+            });
+        }
+        boton("Cómo conseguir una clave", () -> abrir(ElevenLabs.URL_CLAVE));
+        boton("Volver", atras);
+    }
+
+    private String gsTextoAviso() {
+        return "El efecto lo crea ElevenLabs con tu propia clave. Cada efecto gasta créditos de tu "
+                + "plan de ElevenLabs. El plan gratuito tiene un límite de créditos al mes y no "
+                + "permite uso comercial: si vas a publicar el sonido en un video con ingresos o en "
+                + "un producto, revisa las condiciones de tu plan. La descripción se envía a "
+                + "ElevenLabs y, si activas la opción de reescribirla, también a Gemini. El efecto "
+                + "queda como un archivo MP3 en la carpeta Música; si quieres usarlo en un audio, "
+                + "súbelo después en Mis efectos.";
+    }
+
+    private void gsBloqueDescripcion() {
+        texto("Describe el sonido. Funciona mejor en inglés natural y concreto: di qué suena, el "
+                + "material y el lugar. Por ejemplo: a single glass bottle breaking on a concrete "
+                + "floor. Si escribes en español, Gemini puede reescribirlo en inglés como lo diría un "
+                + "hablante nativo, no como una traducción palabra por palabra.");
+        campoMultilinea("Describe el sonido que quieres", gsDescripcion, 400, s -> gsDescripcion = s);
+        casilla("Si escribo en español, que Gemini la reescriba en inglés", gsReescribir,
+                m -> gsReescribir = m);
+    }
+
+    private void gsBloqueAjustes() {
+        final int[] d = ElevenLabs.DURACIONES;
+        final String[] textos = new String[d.length];
+        for (int i = 0; i < d.length; i++) {
+            textos[i] = d[i] == 0 ? "Automática: ElevenLabs decide"
+                    : d[i] + (d[i] == 1 ? " segundo" : " segundos");
+        }
+        ciclo("Duración del efecto", textos, () -> gsDuracion, v -> gsDuracion = v);
+        ciclo("Cuánto sigue tu descripción", GS_INFLUENCIAS, () -> gsInfluencia, v -> gsInfluencia = v);
+    }
+
+    private void gsBloqueEjecutar(final Runnable volverAqui) {
+        final EditText nombre = campoNombre("Nombre del archivo", gsNombreSalida);
+        boton("Crear y guardar el efecto", () -> {
+            gsNombreSalida = nombre.getText().toString();
+            if (gsDescripcion.trim().isEmpty()) {
+                aviso("Primero escribe la descripción del sonido.");
+                return;
+            }
+            conClaveEl(() -> {
+                if (gsReescribir) conClave(() -> gsGenerar(volverAqui), volverAqui);
+                else gsGenerar(volverAqui);
+            }, volverAqui);
+        });
+    }
+
+    private void gsGenerar(final Runnable volverAqui) {
+        final String claveEl = claveEl();
+        final String claveG = claveGemini();
+        final String descripcion = gsDescripcion.trim();
+        final boolean reescribir = gsReescribir && !claveG.isEmpty();
+        final double segundos = ElevenLabs.DURACIONES[gsDuracion];
+        final double influencia = ElevenLabs.INFLUENCIAS[gsInfluencia];
+        final String nombre = nombreArchivo(gsNombreSalida, "Efecto de sonido") + ".mp3";
+        final File tmp = cache("efecto_eleven.mp3");
+        final Uri[] resultado = new Uri[1];
+        final String[] enviado = new String[1];
+        trabajar("Creando el efecto de sonido",
+                "Estoy pidiendo el efecto a ElevenLabs. Puede tardar unos segundos. Mantén la "
+                        + "aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        String texto = descripcion;
+                        if (reescribir) {
+                            String[] modelos = Gemini.orden(claveG, true);
+                            texto = Gemini.efectoEnIngles(claveG, modelos, descripcion, c);
+                        }
+                        enviado[0] = texto;
+                        p.porcentaje(30);
+                        tmp.delete();
+                        ElevenLabs.generar(claveEl, texto, segundos, influencia, tmp, c);
+                        p.porcentaje(85);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, "audio/mpeg", false);
+                    } finally {
+                        tmp.delete();
+                    }
+                },
+                () -> gsResultado(resultado[0], nombre, enviado[0]), volverAqui);
+    }
+
+    private void gsResultado(final Uri uri, String nombre, String enviado) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        nuevaPantalla("Efecto guardado", this::mostrarMenu);
+        String t = "Tu efecto se guardó en la carpeta Música, dentro de la carpeta " + Audio.CARPETA
+                + ", con el nombre " + guardado + ".";
+        texto(t);
+        guia("Listo. " + t);
+        if (enviado != null && !enviado.isEmpty()) {
+            texto("Descripción que se envió a ElevenLabs: " + enviado);
+        }
+        texto("Para usarlo en un audio, súbelo en Mis efectos.");
+        boton("Escuchar el efecto", () -> abrirArchivo(uri, "audio/mpeg"));
+        boton("Compartir el efecto", () -> compartir(uri, "audio/mpeg"));
+        boton("Crear otro efecto", () -> empezar(this::gsPasoDescribir, this::gsManual));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void gsInicio() {
+        nuevaPantalla("Crear un efecto de sonido", this::mostrarMenu);
+        String t = "Vamos a crear un efecto de sonido describiéndolo con palabras, con ElevenLabs y "
+                + "tu propia clave. Te guiaré paso a paso: el aviso y tu clave, la descripción, la "
+                + "duración, y crear y guardar. El efecto queda como un archivo MP3.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::gsPasoClave);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void gsPasoClave() {
+        nuevaPantalla("Paso 1: aviso y clave", this::gsInicio);
+        String t = gsTextoAviso();
+        texto(t);
+        guia(t);
+        gsBloqueClave(this::gsPasoClave);
+        boton("Siguiente: describir el sonido", this::gsPasoDescribir);
+        boton("Atrás", this::gsInicio);
+    }
+
+    private void gsPasoDescribir() {
+        nuevaPantalla("Paso 2: describir el sonido", this::gsPasoClave);
+        gsBloqueDescripcion();
+        boton("Siguiente: duración", this::gsPasoAjustes);
+        boton("Atrás", this::gsPasoClave);
+    }
+
+    private void gsPasoAjustes() {
+        nuevaPantalla("Paso 3: duración", this::gsPasoDescribir);
+        String t = "Elige cuánto dura el efecto, de 1 a 30 segundos, o deja que ElevenLabs decida "
+                + "según tu descripción. También eliges si sigue tu descripción al pie de la letra "
+                + "o con más variedad.";
+        texto(t);
+        guia(t);
+        gsBloqueAjustes();
+        boton("Siguiente: crear y guardar", this::gsPasoGenerar);
+        boton("Atrás", this::gsPasoDescribir);
+    }
+
+    private void gsPasoGenerar() {
+        nuevaPantalla("Paso 4: crear y guardar", this::gsPasoAjustes);
+        String t = "Último paso. Elige el nombre del archivo y crea el efecto.";
+        texto(t);
+        guia(t);
+        gsBloqueEjecutar(this::gsPasoGenerar);
+        boton("Atrás", this::gsPasoAjustes);
+    }
+
+    private void gsManual() {
+        nuevaPantalla("Efecto de sonido, modo manual", this::mostrarMenu);
+        texto("En modo manual tienes todas las opciones en esta pantalla, sin pasos guiados.");
+        encabezado("Aviso y clave");
+        texto(gsTextoAviso());
+        gsBloqueClave(this::gsManual);
+        encabezado("Descripción");
+        gsBloqueDescripcion();
+        encabezado("Duración");
+        gsBloqueAjustes();
+        encabezado("Crear");
+        gsBloqueEjecutar(this::gsManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // ---------- Licencias y créditos ----------
+
+    private void mostrarLicencias() {
+        nuevaPantalla("Licencias y créditos", this::mostrarAcerca);
+        texto("Estudio Café Tecnológico es gratuito y de código abierto, con licencia MIT.");
+        texto("Los efectos de sonido que se crean con la función Crear un efecto de sonido los "
+                + "genera ElevenLabs, con la clave de cada persona. ElevenLabs es una marca de sus "
+                + "dueños y esta aplicación no está afiliada a ElevenLabs.");
+        texto("Las funciones de transcribir y describir imágenes usan Gemini, de Google, con la "
+                + "clave de cada persona.");
+        texto("Las ideas y sugerencias son de la comunidad de Café Tecnológico.");
+        boton("Sitio de ElevenLabs", () -> abrir(ElevenLabs.URL_SITIO));
+        boton("Volver", this::mostrarAcerca);
     }
 
     // =====================================================================

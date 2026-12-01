@@ -136,6 +136,24 @@ final class Gemini {
      */
     static String generar(String clave, String[] modelos, JSONArray partes, int esperaSeg,
             Audio.Cancelado can) throws Exception {
+        return generarContenidos(clave, modelos, new JSONArray().put(turno("user", partes)),
+                esperaSeg, can);
+    }
+
+    /** Un turno de la conversación: quién habla ("user" o "model") y sus partes. */
+    static JSONObject turno(String rol, JSONArray partes) throws Exception {
+        JSONObject t = new JSONObject();
+        t.put("role", rol);
+        t.put("parts", partes);
+        return t;
+    }
+
+    /**
+     * Manda una conversación completa (turnos de la persona y del modelo) y devuelve el texto de la
+     * respuesta. Reintenta si Google pide esperar, y si un modelo falla prueba con el siguiente.
+     */
+    static String generarContenidos(String clave, String[] modelos, JSONArray contenidos,
+            int esperaSeg, Audio.Cancelado can) throws Exception {
         ErrorGemini ultimo = null;
         for (String modelo : modelos) {
             boolean pensar = !modelo.startsWith("gemini-2");
@@ -143,7 +161,7 @@ final class Gemini {
             while (true) {
                 if (can != null && can.si()) throw new Audio.Cancelacion();
                 try {
-                    return llamar(clave, modelo, partes, esperaSeg, pensar);
+                    return llamar(clave, modelo, contenidos, esperaSeg, pensar);
                 } catch (ErrorGemini e) {
                     ultimo = e;
                     if (e.codigo == 400 && pensar) {
@@ -170,16 +188,13 @@ final class Gemini {
         }
     }
 
-    private static String llamar(String clave, String modelo, JSONArray partes, int esperaSeg,
+    private static String llamar(String clave, String modelo, JSONArray contenidos, int esperaSeg,
             boolean pensar) throws Exception {
         JSONObject gen = new JSONObject();
         gen.put("temperature", 0.2);
         if (pensar) gen.put("thinkingConfig", new JSONObject().put("thinkingLevel", "low"));
-        JSONObject contenido = new JSONObject();
-        contenido.put("role", "user");
-        contenido.put("parts", partes);
         JSONObject cuerpo = new JSONObject();
-        cuerpo.put("contents", new JSONArray().put(contenido));
+        cuerpo.put("contents", contenidos);
         cuerpo.put("generationConfig", gen);
         String r = pedir("POST", BASE + "/models/" + modelo + ":generateContent", clave,
                 cuerpo.toString().getBytes(StandardCharsets.UTF_8), esperaSeg);
@@ -304,9 +319,12 @@ final class Gemini {
 
     // ---------- Describir una imagen ----------
 
-    static String describirImagen(Context c, Uri u, String clave, String[] modelos, int detalle,
-            int idioma, Audio.Cancelado can) throws Exception {
-        String lengua = IDIOMAS_DESCRIPCION[Math.max(0, Math.min(IDIOMAS_DESCRIPCION.length - 1, idioma))];
+    private static String lenguaDe(int idioma) {
+        return IDIOMAS_DESCRIPCION[Math.max(0, Math.min(IDIOMAS_DESCRIPCION.length - 1, idioma))];
+    }
+
+    private static String pedidoDescripcion(int detalle, int idioma) {
+        String lengua = lenguaDe(idioma);
         String p;
         if (detalle == 1) {
             p = "Describe esta imagen en " + lengua + " con detalle, pensando en una persona ciega: "
@@ -320,10 +338,70 @@ final class Gemini {
         p += " No identifiques a nadie por su rostro y no inventes lo que no se ve. Termina con una "
                 + "frase corta sobre la calidad de la imagen: si se ve nítida, o si está borrosa, "
                 + "desenfocada, oscura o pixelada. Responde en texto plano, sin Markdown ni listas.";
+        return p;
+    }
+
+    static String describirImagen(Context c, Uri u, String clave, String[] modelos, int detalle,
+            int idioma, Audio.Cancelado can) throws Exception {
         byte[] jpg = Video.jpeg(c, u, 1024);
         JSONArray partes = new JSONArray();
-        partes.put(texto(p));
+        partes.put(texto(pedidoDescripcion(detalle, idioma)));
         partes.put(datos("image/jpeg", jpg));
         return generar(clave, modelos, partes, 90, can);
+    }
+
+    // ---------- Conversar sobre una imagen ----------
+
+    /**
+     * Describe la imagen y deja la conversación en contenidos (la imagen, el pedido y la respuesta),
+     * para poder seguir con preguntas sobre la misma imagen sin volver a enviarla desde cero.
+     */
+    static String describirYConversar(Context c, Uri u, String clave, String[] modelos, int detalle,
+            int idioma, JSONArray contenidos, Audio.Cancelado can) throws Exception {
+        byte[] jpg = Video.jpeg(c, u, 1280);
+        JSONArray partes = new JSONArray();
+        partes.put(texto(pedidoDescripcion(detalle, idioma)));
+        partes.put(datos("image/jpeg", jpg));
+        JSONArray nueva = new JSONArray().put(turno("user", partes));
+        String r = generarContenidos(clave, modelos, nueva, 90, can);
+        while (contenidos.length() > 0) contenidos.remove(contenidos.length() - 1);
+        contenidos.put(nueva.get(0));
+        contenidos.put(turno("model", new JSONArray().put(texto(r))));
+        return r;
+    }
+
+    /** Responde una pregunta sobre la imagen de la conversación y agrega la pregunta y la respuesta. */
+    static String preguntarSobreImagen(String clave, String[] modelos, JSONArray contenidos,
+            String pregunta, int idioma, Audio.Cancelado can) throws Exception {
+        String p = pregunta.trim() + "\n\n(Responde en " + lenguaDe(idioma) + ", sobre la imagen de "
+                + "esta conversación, en texto plano, sin Markdown ni listas. Si lo que se pregunta no "
+                + "se ve en la imagen, dilo, y no inventes. No identifiques a nadie por su rostro.)";
+        JSONObject turnoPregunta = turno("user", new JSONArray().put(texto(p)));
+        // Se trabaja con una copia: si la solicitud falla, la conversación queda como estaba.
+        JSONArray copia = new JSONArray(contenidos.toString());
+        copia.put(turnoPregunta);
+        String r = generarContenidos(clave, modelos, copia, 90, can);
+        contenidos.put(turnoPregunta);
+        contenidos.put(turno("model", new JSONArray().put(texto(r))));
+        return r;
+    }
+
+    // ---------- Reescribir la descripción de un efecto de sonido ----------
+
+    /** Pasa la descripción de un efecto de sonido a inglés natural, como la pediría un hablante nativo. */
+    static String efectoEnIngles(String clave, String[] modelos, String descripcion,
+            Audio.Cancelado can) throws Exception {
+        String p = "Eres experto en pedir efectos de sonido a un generador de sonido con inteligencia "
+                + "artificial, que funciona mejor en inglés. Reescribe la descripción de abajo, "
+                + "escrita por una persona hispanohablante, como la diría un hablante nativo de inglés "
+                + "al pedir ese efecto: una sola frase corta y concreta, con el sonido, el material y "
+                + "el lugar si se mencionan. No traduzcas palabra por palabra y no agregues nada que "
+                + "la persona no haya dicho. Responde solo con la frase en inglés, sin comillas ni "
+                + "explicaciones.\n\nDescripción: " + descripcion;
+        JSONArray partes = new JSONArray();
+        partes.put(texto(p));
+        String r = generar(clave, modelos, partes, 60, can).trim();
+        if (r.startsWith("\"") && r.endsWith("\"") && r.length() > 1) r = r.substring(1, r.length() - 1);
+        return r.trim();
     }
 }
