@@ -19,8 +19,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
+import android.os.StatFs;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -66,7 +68,7 @@ import java.util.function.IntSupplier;
 import java.util.function.LongConsumer;
 
 /**
- * Estudio Café Tecnológico, versión 1.1.
+ * Estudio Café Tecnológico, versión 1.2.
  * Interfaz hecha por código, pensada para lectores de pantalla (TalkBack, Jieshuo, Prudence):
  * solo botones y textos claros, sin iconos ni gestos de arrastrar.
  *
@@ -88,7 +90,10 @@ import java.util.function.LongConsumer;
  * del teléfono, y hay un comando de voz que abre el administrador de archivos del teléfono. Desde la
  * versión 1.1 se pueden recortar audios por tiempo (conservar un tramo o quitarlo), unir audios y
  * cambiar la velocidad de un audio conservando el tono, y el comando de voz usa Gemini como respaldo
- * cuando no entiende lo que se dice. Cada una puede usarse con el asistente (pasos guiados y voz del
+ * cuando no entiende lo que se dice. Desde la versión 1.2, Más opciones trae además un informe de
+ * errores que la persona revisa antes de enviar (sugerencia de Alexis Daquiga), el cambio de tema de
+ * la aplicación (predeterminado, claro u oscuro; sugerencia de Andrés, de Ecuador) y Optimizar para
+ * mi teléfono, y las imágenes de un video también se pueden agregar desde una carpeta entera. Cada una puede usarse con el asistente (pasos guiados y voz del
  * teléfono) o en modo manual. El botón Más opciones, arriba a la derecha, trae Salir.
  */
 public class MainActivity extends Activity {
@@ -239,6 +244,10 @@ public class MainActivity extends Activity {
 
     // Estado de la versión 0.7
     private static final int MENU_SALIR = 1;
+    private static final int MENU_INFORME = 2;
+    private static final int MENU_TEMA = 3;
+    private static final int MENU_OPTIMIZAR = 4;
+    private static final int PEDIDO_CARPETA = 16;
 
     /** Un audio del que se puede usar solo un fragmento (sugerencia de Vivi Beliu, de Argentina). */
     private static final class Frag {
@@ -308,9 +317,18 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle estado) {
+        // El tema se pone antes de crear la pantalla (versión 1.2). Predeterminado (0) no lo cambia.
+        int tema = getSharedPreferences("estudio", MODE_PRIVATE).getInt("tema", 0);
+        if (tema == 1) setTheme(android.R.style.Theme_DeviceDefault_Light);
+        else if (tema == 2) setTheme(android.R.style.Theme_DeviceDefault);
         super.onCreate(estado);
         setTitle("Estudio Café Tecnológico");
         prefs = getSharedPreferences("estudio", MODE_PRIVATE);
+        Registro.iniciar(this);
+        Registro.evento(estado == null
+                ? "Inicio de la aplicación, versión " + versionName() + ", Android "
+                + Build.VERSION.RELEASE
+                : "La pantalla de la aplicación se volvió a crear.");
         vdLigero = entre(prefs.getInt("vd_ligero", 0), 0, Video.NOMBRES_LIGERO.length - 1);
         // Quien ya eligió un modo a mano en la versión 0.8 lo conserva; los demás empiezan en automático.
         vdLigeroAuto = prefs.getBoolean("vd_ligero_auto", !prefs.contains("vd_ligero"));
@@ -331,12 +349,32 @@ public class MainActivity extends Activity {
         mostrarMenu();
         grRecuperar();
         if (estado == null) recibirCompartido(getIntent());
+        final String avisoReinicio = prefs.getString("aviso_reinicio", "");
+        if (!avisoReinicio.isEmpty()) {
+            prefs.edit().remove("aviso_reinicio").apply();
+            contenido.post(() -> aviso(avisoReinicio));
+        }
+    }
+
+    @Override
+    public void onTrimMemory(int nivel) {
+        super.onTrimMemory(nivel);
+        // 10 y 15: el sistema anda corto de memoria con la aplicación al frente; 40 o más: la cerrará.
+        if (nivel == 10 || nivel == 15 || nivel >= 40) {
+            Registro.evento("Android avisó que falta memoria (nivel " + nivel + ").");
+        }
     }
 
     // ---------- Menú Más opciones y salir (sugerencia de Guillermo, de Argentina) ----------
 
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
+        menu.add(Menu.NONE, MENU_INFORME, Menu.NONE, "Informe de errores")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+        menu.add(Menu.NONE, MENU_TEMA, Menu.NONE, "Tema de la aplicación")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+        menu.add(Menu.NONE, MENU_OPTIMIZAR, Menu.NONE, "Optimizar para mi teléfono")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
         MenuItem salir = menu.add(Menu.NONE, MENU_SALIR, Menu.NONE, "Salir de la aplicación");
         salir.setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
         return true;
@@ -348,7 +386,32 @@ public class MainActivity extends Activity {
             pedirSalir();
             return true;
         }
+        if (item.getItemId() == MENU_INFORME) {
+            abrirDesdeMenu(this::mostrarInforme);
+            return true;
+        }
+        if (item.getItemId() == MENU_TEMA) {
+            abrirDesdeMenu(this::mostrarTema);
+            return true;
+        }
+        if (item.getItemId() == MENU_OPTIMIZAR) {
+            abrirDesdeMenu(this::mostrarOptimizar);
+            return true;
+        }
         return super.onOptionsItemSelected(item);
+    }
+
+    /** Hay un trabajo procesándose o una grabación en curso: no se cambia de pantalla. */
+    private boolean ocupado() {
+        return bloqueo != null || grGrabando() || grEmpezando;
+    }
+
+    private void abrirDesdeMenu(Runnable pantalla) {
+        if (ocupado()) {
+            aviso("Hay un trabajo o una grabación en curso. Cuando termine, abre esta opción.");
+            return;
+        }
+        pantalla.run();
     }
 
     /** Sale de la aplicación, avisando antes si hay algo que se perdería. */
@@ -484,6 +547,7 @@ public class MainActivity extends Activity {
         final int desplazamiento = focoScroll;
         if (mismaPantalla) focoTitulo = null;
         tituloActual = titulo;
+        Registro.evento("Pantalla: " + titulo);
         pantallaId++;
         volver = atras;
         detenerVista();
@@ -824,14 +888,20 @@ public class MainActivity extends Activity {
     }
 
     private void elegirOrigenImagenes(final boolean varias, final Consumer<List<Uri>> alElegir) {
-        final String[] opciones = {
+        final String[] opciones = varias ? new String[] {
             "Fotos: la galería del teléfono, cómoda para elegir varias a la vez",
+            "Archivos: las carpetas del teléfono",
+            "Una carpeta entera: se agregan todas sus imágenes, en orden de nombre. En Android 11 o "
+                    + "más no deja elegir la carpeta Descargas completa, pero sí una carpeta dentro "
+                    + "de ella"} : new String[] {
+            "Fotos: la galería del teléfono",
             "Archivos: las carpetas del teléfono"};
         new AlertDialog.Builder(this)
                 .setTitle("¿De dónde quieres elegir las imágenes?")
                 .setItems(opciones, (d, cual) -> {
                     if (cual == 0) elegirFotos(varias, alElegir);
-                    else elegirArchivo(PEDIDO_IMAGENES, "image/*", varias, alElegir);
+                    else if (cual == 1) elegirArchivo(PEDIDO_IMAGENES, "image/*", varias, alElegir);
+                    else elegirCarpetaFotos(alElegir);
                 })
                 .setNegativeButton("Cancelar", null)
                 .show();
@@ -859,6 +929,85 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------- Una carpeta entera de fotos (versión 1.2) ----------
+
+    /** Abre el selector de carpetas y, con la carpeta elegida, ofrece agregar todas sus imágenes. */
+    private void elegirCarpetaFotos(final Consumer<List<Uri>> alElegir) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        pedidoActual = PEDIDO_CARPETA;
+        alSeleccionar = arbol -> leerCarpeta(arbol.get(0), alElegir);
+        try {
+            startActivityForResult(i, PEDIDO_CARPETA);
+        } catch (ActivityNotFoundException e) {
+            alSeleccionar = null;
+            aviso("No encontré un selector de carpetas en el teléfono. Elige las imágenes desde "
+                    + "Archivos o desde Fotos.");
+        }
+    }
+
+    private void leerCarpeta(final Uri arbol, final Consumer<List<Uri>> alElegir) {
+        final boolean[] cancelado = {false};
+        final AlertDialog espera = new AlertDialog.Builder(this)
+                .setTitle("Leyendo la carpeta")
+                .setMessage("Estoy buscando las imágenes de la carpeta. Un momento.")
+                .setNegativeButton("Cancelar", (d, w) -> cancelado[0] = true)
+                .setCancelable(false)
+                .create();
+        espera.show();
+        new Thread(() -> {
+            Carpeta.Resultado res = null;
+            String error = null;
+            try {
+                res = Carpeta.imagenes(this, arbol, cancelado);
+            } catch (Throwable e) {
+                Registro.error("leer una carpeta de imágenes", e);
+                error = textoError(e);
+            }
+            final Carpeta.Resultado r = res;
+            final String falla = error;
+            runOnUiThread(() -> {
+                try {
+                    espera.dismiss();
+                } catch (Exception ignorada) {
+                    // la pantalla ya no existe
+                }
+                if (cancelado[0] || isFinishing() || isDestroyed()) return;
+                if (falla != null) {
+                    aviso("No pude leer la carpeta. " + falla);
+                    return;
+                }
+                String nombre = r.nombre.isEmpty() ? "" : " «" + r.nombre + "»";
+                if (r.imagenes.isEmpty()) {
+                    aviso("No encontré imágenes en la carpeta" + nombre + "."
+                            + (r.subcarpetas > 0 ? " Tiene " + r.subcarpetas
+                            + (r.subcarpetas == 1 ? " subcarpeta" : " subcarpetas")
+                            + ": elige una de ellas." : ""));
+                    return;
+                }
+                int n = r.imagenes.size();
+                String t = "Encontré " + n + (n == 1 ? " imagen" : " imágenes") + " en la carpeta"
+                        + nombre + ". Se agregan en orden de nombre, y después puedes cambiar su orden.";
+                if (r.recortado) {
+                    t += " La carpeta tiene " + r.total + ", pero se agregan solo las primeras "
+                            + Carpeta.MAX_IMAGENES + ".";
+                }
+                if (r.subcarpetas > 0) {
+                    t += " No se incluyen las imágenes de sus subcarpetas.";
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("Agregar las imágenes de la carpeta")
+                        .setMessage(t)
+                        .setPositiveButton("Agregar " + (n == 1 ? "la imagen" : "las " + n + " imágenes"),
+                                (d, w) -> alElegir.accept(r.imagenes))
+                        .setNegativeButton("Cancelar", null)
+                        .show();
+            });
+        }).start();
+    }
+
     @Override
     protected void onActivityResult(int pedido, int resultado, Intent datos) {
         super.onActivityResult(pedido, resultado, datos);
@@ -877,6 +1026,7 @@ public class MainActivity extends Activity {
         }
         if (alSeleccionar == null && resultado == RESULT_OK && pedido >= PEDIDO_VOZ
                 && (pedido <= PEDIDO_FOTOS
+                || pedido == PEDIDO_CARPETA
                 || (pedido >= PEDIDO_RECORTE && pedido <= PEDIDO_VELOCIDAD))) {
             aviso("La aplicación se reinició mientras elegías el archivo. Vuelve a elegirlo, por favor.");
             return;
@@ -988,6 +1138,7 @@ public class MainActivity extends Activity {
                 cancelado = true;
             } catch (Throwable e) {
                 error = textoError(e);
+                Registro.error("el trabajo «" + titulo + "»", e);
             }
             final boolean fueCancelado = cancelado;
             final String falla = error;
@@ -1005,6 +1156,7 @@ public class MainActivity extends Activity {
     }
 
     private void mostrarError(String mensaje, Runnable atras) {
+        Registro.error("«" + tituloActual + "»", mensaje);
         nuevaPantalla("No se pudo completar", atras);
         texto(mensaje);
         boton("Volver", atras);
@@ -1197,6 +1349,9 @@ public class MainActivity extends Activity {
                 + "para abrirlos directo aquí.");
         texto("Consejo: en Comando de voz puedes decir «abrir archivos» para elegir un audio o un "
                 + "video sin buscar el botón.");
+        texto("Consejo: el botón Más opciones, arriba a la derecha, trae el informe de errores, el "
+                + "tema de la aplicación (predeterminado, claro u oscuro), Optimizar para mi teléfono "
+                + "y Salir.");
         boton("Licencias y créditos", this::mostrarLicencias);
         boton("Ver el código en GitHub", () -> abrir(URL_REPO));
         boton("Volver al menú", this::mostrarMenu);
@@ -2325,6 +2480,11 @@ public class MainActivity extends Activity {
                 + "la aplicación mide la memoria de tu teléfono y elige el modo por ti. Lo que "
                 + "elijas se queda para los próximos videos.");
         texto(textoMemoria());
+        cicloModoProcesamiento();
+    }
+
+    /** El botón que cambia el modo de procesamiento del video: automático, normal, ligero o muy ligero. */
+    private void cicloModoProcesamiento() {
         final String[] modos = new String[Video.NOMBRES_LIGERO.length + 1];
         modos[0] = "Automático: en tu teléfono usará el modo " + MODOS_CORTOS[modoRecomendado()];
         System.arraycopy(Video.NOMBRES_LIGERO, 0, modos, 1, Video.NOMBRES_LIGERO.length);
@@ -6401,6 +6561,283 @@ public class MainActivity extends Activity {
         }
         aviso(mensaje);
         guia(mensaje);
+    }
+
+    // =====================================================================
+    // VERSIÓN 1.2: INFORME DE ERRORES, TEMA Y OPTIMIZAR PARA MI TELÉFONO (en Más opciones)
+    // =====================================================================
+
+    private static final String[] NOMBRES_TEMA = {"Predeterminado", "Claro", "Oscuro"};
+
+    private long espacioLibre() {
+        try {
+            return new StatFs(getFilesDir().getPath()).getAvailableBytes();
+        } catch (Throwable e) {
+            return -1;
+        }
+    }
+
+    private boolean sinRestriccionDeBateria() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            return pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private static String gigas(double bytes) {
+        return String.format(new Locale("es"), "%.1f", bytes / (1024.0 * 1024.0 * 1024.0));
+    }
+
+    /** Los datos del teléfono, una frase por línea. Sirven para la pantalla y para el informe. */
+    private List<String> datosTelefono() {
+        List<String> l = new ArrayList<>();
+        l.add("Versión de la aplicación: " + versionName() + " (código " + versionCode() + ").");
+        l.add("Teléfono: " + Build.MANUFACTURER + " " + Build.MODEL + ".");
+        l.add("Android " + Build.VERSION.RELEASE + " (nivel " + Build.VERSION.SDK_INT + ").");
+        long[] m = memoriaTelefono();
+        if (m[0] > 0) {
+            l.add("Memoria total: " + gigas(m[0] * 1048576.0) + " gigabytes. Libre ahora: " + m[1]
+                    + " megabytes. Android le permite a la aplicación unos " + m[2] + " megabytes."
+                    + (m[3] == 1 ? " Android lo marca como teléfono de poca memoria." : ""));
+        } else {
+            l.add("No pude medir la memoria del teléfono.");
+        }
+        long libre = espacioLibre();
+        if (libre >= 0) l.add("Espacio libre para guardar: " + gigas(libre) + " gigabytes.");
+        l.add(sinRestriccionDeBateria()
+                ? "Batería: la aplicación no tiene restricciones."
+                : "Batería: Android puede limitar la aplicación en segundo plano para ahorrar batería.");
+        l.add("Modo de procesamiento de video: "
+                + (vdLigeroAuto ? "automático, usa el modo " + MODOS_CORTOS[modoRecomendado()]
+                : "manual, " + MODOS_CORTOS[Math.max(0, Math.min(2, vdLigero))]) + ".");
+        l.add("Tema: " + NOMBRES_TEMA[entre(prefs.getInt("tema", 0), 0, 2)].toLowerCase(Locale.ROOT)
+                + ". Asistente: " + (asistente() ? "activado" : "modo manual") + ".");
+        return l;
+    }
+
+    private String datosTelefonoTexto() {
+        StringBuilder sb = new StringBuilder();
+        for (String s : datosTelefono()) sb.append(s).append('\n');
+        return sb.toString().trim();
+    }
+
+    // ---------- Informe de errores (sugerencia de Alexis Daquiga) ----------
+
+    private void mostrarInforme() {
+        nuevaPantalla("Informe de errores", this::mostrarMenu);
+        texto("La aplicación anota en tu teléfono qué pantallas abres, los errores que salen y por "
+                + "qué se cerró la última vez, para poder encontrar fallos. No anota nombres de "
+                + "archivos, textos, audios, imágenes ni tu clave de Gemini. Nada se envía solo: "
+                + "tú revisas el informe y decides si lo mandas y a quién.");
+        int n = Registro.lineas();
+        int e = Registro.errores();
+        texto(n == 0 ? "Todavía no hay nada anotado."
+                : "Hay " + n + (n == 1 ? " línea anotada" : " líneas anotadas") + ", con " + e
+                + (e == 1 ? " error." : " errores."));
+        casilla("Anotar eventos y errores", Registro.activo(), Registro::activar);
+        boton("Revisar el informe", this::mostrarVistaInforme);
+        boton("Enviar el informe", () -> enviarInforme(Registro.informe(datosTelefonoTexto())));
+        boton("Copiar el informe", () ->
+                copiarTexto("Informe de Estudio Café Tecnológico",
+                        Registro.informe(datosTelefonoTexto())));
+        boton("Borrar lo anotado", () -> new AlertDialog.Builder(this)
+                .setTitle("Borrar lo anotado")
+                .setMessage("Se borran los eventos y errores anotados. ¿Continuar?")
+                .setPositiveButton("Borrar", (d, w) -> {
+                    Registro.borrar();
+                    aviso("Se borró lo anotado.");
+                    mostrarInforme();
+                })
+                .setNegativeButton("Cancelar", null)
+                .show());
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void mostrarVistaInforme() {
+        nuevaPantalla("Revisar el informe", this::mostrarInforme);
+        final String informe = Registro.informe(datosTelefonoTexto());
+        texto("Esto es lo que se enviaría. Lo más reciente está al final. Los botones están antes "
+                + "del texto para que no tengas que recorrerlo entero.");
+        boton("Enviar el informe", () -> enviarInforme(informe));
+        boton("Copiar el informe", () -> copiarTexto("Informe de Estudio Café Tecnológico", informe));
+        boton("Volver", this::mostrarInforme);
+        TextView t = texto(informe);
+        t.setTextIsSelectable(true);
+    }
+
+    private void enviarInforme(String informe) {
+        Registro.evento("Informe de errores enviado o compartido por la persona.");
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_SUBJECT, "Informe de Estudio Café Tecnológico " + versionName());
+        i.putExtra(Intent.EXTRA_TEXT, informe);
+        try {
+            startActivity(Intent.createChooser(i, "Enviar el informe con"));
+        } catch (ActivityNotFoundException e) {
+            aviso("No encontré una aplicación para enviarlo. Puedes copiarlo y pegarlo donde quieras.");
+        }
+    }
+
+    // ---------- Tema de la aplicación (sugerencia de Andrés, de Ecuador) ----------
+
+    private void mostrarTema() {
+        nuevaPantalla("Tema de la aplicación", this::mostrarMenu);
+        final int actual = entre(prefs.getInt("tema", 0), 0, 2);
+        texto("Elige cómo se ve la aplicación. Tema actual: " + NOMBRES_TEMA[actual].toLowerCase(Locale.ROOT)
+                + ". Al cambiarlo, la aplicación vuelve a abrir su pantalla.");
+        final String[] descripcion = {
+            "Predeterminado: el aspecto de siempre de la aplicación",
+            "Claro: fondo claro y letras oscuras",
+            "Oscuro: fondo oscuro y letras claras"};
+        for (int i = 0; i < descripcion.length; i++) {
+            final int t = i;
+            boton(descripcion[i] + (i == actual ? ". Elegido." : ""), () -> elegirTema(t));
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void elegirTema(final int tema) {
+        if (tema == entre(prefs.getInt("tema", 0), 0, 2)) {
+            aviso("Ese tema ya está elegido.");
+            return;
+        }
+        if (ocupado()) {
+            aviso("Hay un trabajo o una grabación en curso. Cuando termine, cambia el tema.");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Cambiar el tema")
+                .setMessage("Para aplicar el tema " + NOMBRES_TEMA[tema].toLowerCase(Locale.ROOT)
+                        + " la aplicación vuelve a abrir su pantalla. Lo que tengas a medias sin "
+                        + "guardar se pierde; el trabajo de video se puede recuperar desde el menú "
+                        + "principal. ¿Continuar?")
+                .setPositiveButton("Cambiar el tema", (d, w) -> {
+                    Registro.evento("Tema elegido: " + NOMBRES_TEMA[tema]);
+                    prefs.edit().putInt("tema", tema)
+                            .putString("aviso_reinicio", "Tema " + NOMBRES_TEMA[tema].toLowerCase(Locale.ROOT)
+                                    + " aplicado.").apply();
+                    recreate();
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    // ---------- Optimizar para mi teléfono ----------
+
+    private long bytesTemporales() {
+        long total = 0;
+        File[] l = getCacheDir().listFiles();
+        if (l == null) return 0;
+        for (File f : l) {
+            String n = f.getName();
+            if (n.endsWith(".pcm") || n.endsWith(".m4a") || n.endsWith(".wav") || n.endsWith(".mp4")
+                    || n.endsWith(".aac")) {
+                total += f.length();
+            }
+        }
+        return total;
+    }
+
+    private void abrirAjustes(Intent principal) {
+        try {
+            startActivity(principal);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", getPackageName(), null)));
+            } catch (Exception e2) {
+                aviso("No pude abrir los ajustes. Búscalos en Ajustes, Aplicaciones.");
+            }
+        }
+    }
+
+    private void mostrarOptimizar() {
+        Registro.evento("Se abrió Optimizar para mi teléfono.");
+        nuevaPantalla("Optimizar para mi teléfono", this::mostrarMenu);
+        texto("Aquí ves cómo está tu teléfono y qué puedes hacer para que la aplicación no se "
+                + "cierre ni se ponga lenta al crear videos y procesar audios.");
+
+        encabezado("Cómo está tu teléfono");
+        for (String s : datosTelefono()) texto(s);
+
+        encabezado("Qué te recomiendo");
+        long[] m = memoriaTelefono();
+        int modo = modoRecomendado();
+        if (m[0] <= 0) {
+            texto("No pude medir la memoria de tu teléfono, así que el modo automático usa el modo normal.");
+        } else if (modo == 2) {
+            texto("Tu teléfono tiene poca memoria. Para crear videos usa el modo muy ligero (el "
+                    + "automático ya lo elige), y haz videos cortos, con pocas imágenes y sin zoom "
+                    + "ni filtros.");
+        } else if (modo == 1) {
+            texto("Tu teléfono tiene la memoria justa. Para crear videos conviene el modo ligero (el "
+                    + "automático ya lo elige). Si aun así se cierra, prueba el muy ligero.");
+        } else {
+            texto("Tu teléfono tiene memoria suficiente: el modo normal da la mejor calidad.");
+        }
+        if (m[0] > 0 && m[1] < 600) {
+            texto("Ahora mismo queda poca memoria libre. Cierra otras aplicaciones, sobre todo "
+                    + "navegadores, juegos y redes sociales, antes de crear un video.");
+        }
+        long libre = espacioLibre();
+        if (libre >= 0 && libre < 1536L * 1024 * 1024) {
+            texto("Te queda poco espacio para guardar. Un video puede ocupar cientos de megabytes: "
+                    + "borra archivos que no uses antes de crear uno.");
+        }
+        if (!sinRestriccionDeBateria()) {
+            texto("Si la aplicación se cierra sola al salir de ella o con la pantalla apagada, "
+                    + "quítale las restricciones de batería con el botón de más abajo.");
+        }
+        String fab = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase(Locale.ROOT);
+        if (fab.contains("xiaomi") || fab.contains("redmi") || fab.contains("poco")) {
+            texto("En Xiaomi, Redmi y POCO el sistema cierra las aplicaciones en segundo plano con "
+                    + "mucha facilidad. En Ajustes, Aplicaciones, Estudio Café Tecnológico, pon el "
+                    + "ahorro de batería en Sin restricciones y activa el inicio automático. Además, "
+                    + "en la pantalla de aplicaciones recientes puedes bloquear la aplicación para "
+                    + "que no la cierre.");
+        }
+
+        encabezado("Modo de procesamiento de video");
+        texto(textoMemoria());
+        cicloModoProcesamiento();
+
+        encabezado("Batería y ajustes");
+        boton("Abrir los ajustes de batería", () -> abrirAjustes(
+                new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
+        boton("Abrir los ajustes de la aplicación", () -> abrirAjustes(
+                new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", getPackageName(), null))));
+
+        encabezado("Archivos temporales");
+        final long temp = bytesTemporales();
+        texto("Archivos temporales de trabajo: " + (temp >> 20) + " megabytes. La aplicación los "
+                + "borra sola cada vez que se abre.");
+        if (temp > 0) {
+            boton("Liberarlos ahora", () -> new AlertDialog.Builder(this)
+                    .setTitle("Liberar archivos temporales")
+                    .setMessage("Para borrarlos, la aplicación vuelve a abrir su pantalla. Lo que "
+                            + "tengas a medias sin guardar se pierde. ¿Continuar?")
+                    .setPositiveButton("Liberar", (d, w) -> {
+                        Registro.evento("Se liberaron los archivos temporales.");
+                        prefs.edit().putString("aviso_reinicio", "Archivos temporales liberados.")
+                                .apply();
+                        recreate();
+                    })
+                    .setNegativeButton("Cancelar", null)
+                    .show());
+        }
+
+        encabezado("Otros consejos");
+        texto("Mantén la aplicación abierta mientras procesa un audio o un video: la pantalla se "
+                + "queda encendida sola durante el trabajo.");
+        texto("Si el teléfono se calienta, déjalo descansar unos minutos antes de seguir.");
+        texto("Si algo falla, abre Informe de errores en Más opciones y envíalo para que se pueda "
+                + "revisar.");
+        boton("Copiar los datos de mi teléfono", () ->
+                copiarTexto("Datos del teléfono", datosTelefonoTexto()));
+        boton("Volver al menú", this::mostrarMenu);
     }
 
     // =====================================================================
