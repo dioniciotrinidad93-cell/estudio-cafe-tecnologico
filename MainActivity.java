@@ -68,7 +68,7 @@ import java.util.function.IntSupplier;
 import java.util.function.LongConsumer;
 
 /**
- * Estudio Café Tecnológico, versión 1.2.
+ * Estudio Café Tecnológico, versión 1.3.
  * Interfaz hecha por código, pensada para lectores de pantalla (TalkBack, Jieshuo, Prudence):
  * solo botones y textos claros, sin iconos ni gestos de arrastrar.
  *
@@ -94,7 +94,8 @@ import java.util.function.LongConsumer;
  * errores que la persona revisa antes de enviar (sugerencia de Alexis Daquiga), el cambio de tema de
  * la aplicación (predeterminado, claro u oscuro; sugerencia de Andrés, de Ecuador) y Optimizar para
  * mi teléfono, y las imágenes de un video también se pueden agregar desde una carpeta entera. Cada una puede usarse con el asistente (pasos guiados y voz del
- * teléfono) o en modo manual. El botón Más opciones, arriba a la derecha, trae Salir.
+ * teléfono) o en modo manual. Desde la versión 1.3 se puede recortar un video por tiempo, cambiar su
+ * velocidad, ponerle efectos de sonido propios y elegir audios de la lista de audios del teléfono. El botón Más opciones, arriba a la derecha, trae Salir.
  */
 public class MainActivity extends Activity {
 
@@ -855,7 +856,30 @@ public class MainActivity extends Activity {
 
     // ---------- Selección de archivos ----------
 
-    private void elegirArchivo(int pedido, String tipo, boolean varios, Consumer<List<Uri>> alElegir) {
+    private void elegirArchivo(final int pedido, final String tipo, final boolean varios,
+            final Consumer<List<Uri>> alElegir) {
+        if (!"audio/*".equals(tipo)) {
+            elegirEnArchivos(pedido, tipo, varios, alElegir);
+            return;
+        }
+        // Desde la versión 1.3 un audio también se puede elegir de la lista de audios del teléfono.
+        new AlertDialog.Builder(this)
+                .setTitle("¿De dónde quieres elegir " + (varios ? "los audios?" : "el audio?"))
+                .setItems(new String[] {"Lista de audios del teléfono: todos o por carpetas",
+                    "Archivos: las carpetas del teléfono"}, (d, cual) -> {
+                        if (cual == 0) {
+                            abrirListaAudios(varios, alElegir,
+                                    () -> elegirEnArchivos(pedido, tipo, varios, alElegir));
+                        } else {
+                            elegirEnArchivos(pedido, tipo, varios, alElegir);
+                        }
+                    })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void elegirEnArchivos(int pedido, String tipo, boolean varios,
+            Consumer<List<Uri>> alElegir) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         if ("audio/*".equals(tipo)) {
@@ -1262,6 +1286,10 @@ public class MainActivity extends Activity {
         boton("Describir una imagen y hacerle preguntas", () -> entrar(this::dsInicio, this::dsManual));
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
         boton("Convertir un video en audio", () -> entrar(this::eaInicio, this::eaManual));
+        boton("Recortar un video por tiempo", () -> entrar(this::rvInicio, this::rvManual));
+        boton("Cambiar la velocidad de un video", () -> entrar(this::svInicio, this::svManual));
+        boton("Agregar efectos de sonido a un video", () -> entrar(this::evInicio, this::evManual));
+        boton("Lista de audios del teléfono", this::menuListaAudios);
         boton("Agregar efectos de sonido propios a un audio (Mis efectos)", () ->
                 entrar(this::efInicio, this::efManual));
         boton("Crear un efecto de sonido con ElevenLabs", () -> entrar(this::gsInicio, this::gsManual));
@@ -1592,6 +1620,8 @@ public class MainActivity extends Activity {
                 + " ¿Qué quieres hacer con él?";
         texto(t);
         guia(t);
+        boton(info != null ? "Reproducir el video" : "Escuchar el audio",
+                () -> abrirArchivo(u, info != null ? "video/*" : "audio/*"));
         if (info != null) {
             encabezado("Con el video");
             boton("Agregarle un audio a este video", () -> {
@@ -1599,6 +1629,12 @@ public class MainActivity extends Activity {
                 aviso("Video elegido: " + nombre);
                 empezar(this::avPasoAudio, this::avManual);
             });
+            boton("Recortar este video por tiempo", () -> rvCargar(u, nombre, info,
+                    () -> empezar(this::rvPasoTramo, this::rvManual), this::mostrarMenu));
+            boton("Cambiar la velocidad de este video", () -> svCargar(u, nombre, info,
+                    () -> empezar(this::svPasoVelocidad, this::svManual), this::mostrarMenu));
+            boton("Agregarle efectos de sonido a este video", () -> evCargar(u, nombre, info,
+                    () -> empezar(this::evPasoBiblioteca, this::evManual), this::mostrarMenu));
             boton("Convertir este video en audio", () -> {
                 eaUsarVideo(u, nombre, info);
                 aviso("Video elegido: " + nombre);
@@ -3521,6 +3557,10 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int pedido, String[] permisos, int[] resultados) {
         super.onRequestPermissionsResult(pedido, permisos, resultados);
+        if (pedido == PEDIDO_PERMISO_AUDIOS) {
+            respuestaPermisoAudios();
+            return;
+        }
         if (pedido != PEDIDO_MICROFONO) return;
         Runnable r = alConcederMicrofono;
         alConcederMicrofono = null;
@@ -5071,7 +5111,11 @@ public class MainActivity extends Activity {
         "Mis efectos o efectos de sonido: pone tus efectos de sonido en momentos exactos de un audio.",
         "Recortar un audio: conserva solo un tramo de un audio, o quita un tramo, por tiempo.",
         "Unir audios: une dos o más audios en uno solo.",
-        "Velocidad: cambia la velocidad de un audio, más rápido o más lento."
+        "Velocidad: cambia la velocidad de un audio, más rápido o más lento.",
+        "Recortar un video: conserva solo un tramo de un video, por tiempo.",
+        "Velocidad de video: cambia la velocidad de un video, más rápido o más lento.",
+        "Efectos en un video: pone tus efectos de sonido en momentos exactos de un video.",
+        "Lista de audios: muestra los audios del teléfono, todos o por carpetas."
     };
 
     /** Palabras que activan cada comando, sin acentos ni mayúsculas. El primero que coincide gana. */
@@ -5140,8 +5184,6 @@ public class MainActivity extends Activity {
         int i = n.isEmpty() ? -1 : cvBuscar(n);
         if (i >= 0) {
             cvEjecutar(i);
-        } else if (i == CV_RECORTE_VIDEO || i == CV_VELOCIDAD_VIDEO) {
-            cvVideoNoDisponible(i);
         } else {
             cvNoEntendido(texto, n);
         }
@@ -5218,6 +5260,18 @@ public class MainActivity extends Activity {
             case 23:
                 entrar(this::vvInicio, this::vvManual);
                 break;
+            case 24:
+                entrar(this::rvInicio, this::rvManual);
+                break;
+            case 25:
+                entrar(this::svInicio, this::svManual);
+                break;
+            case 26:
+                entrar(this::evInicio, this::evManual);
+                break;
+            case 27:
+                menuListaAudios();
+                break;
             default:
                 pedirSalir();
                 break;
@@ -5228,7 +5282,7 @@ public class MainActivity extends Activity {
     private void cvElegirArchivo(boolean video) {
         aviso(video ? "Abriendo los archivos del teléfono. Elige un video."
                 : "Abriendo los archivos del teléfono. Elige un audio o un video.");
-        elegirArchivo(video ? PEDIDO_VIDEO : PEDIDO_AUDIO_VIDEO, video ? "video/*" : "audio/*",
+        elegirEnArchivos(video ? PEDIDO_VIDEO : PEDIDO_AUDIO_VIDEO, video ? "video/*" : "audio/*",
                 false, uris -> ofrecerArchivo(uris.get(0)));
     }
 
@@ -5301,6 +5355,7 @@ public class MainActivity extends Activity {
     }
 
     private void efReiniciar() {
+        efEsVideo = false;
         efPcm = null;
         efNombre = null;
         efMarcos = 0;
@@ -5323,6 +5378,7 @@ public class MainActivity extends Activity {
             final Runnable atras) {
         final File pcm = cache("efectos_audio.pcm");
         prepararAudio(u, nombre, pcm, marcos -> {
+            efEsVideo = false;
             efNombre = nombre;
             efPcm = pcm;
             efMarcos = marcos;
@@ -5637,12 +5693,13 @@ public class MainActivity extends Activity {
     // ----- Pasos guiados -----
 
     private void efInicio() {
+        if (efEsVideo) efReiniciar();
         nuevaPantalla("Efectos de sonido en un audio", this::mostrarMenu);
         String t = "Vamos a poner tus propios efectos de sonido, como un aplauso, una risa o una "
                 + "campanita, en momentos exactos de un audio. Los efectos que subas se guardan en "
                 + "Mis efectos y los puedes usar cuando quieras. Te guiaré paso a paso: el audio, "
                 + "Mis efectos, colocar los efectos y guardar. Si quieres los efectos en un video, "
-                + "guarda el audio y después ponlo como audio del video.";
+                + "usa Agregar efectos de sonido a un video, en el menú principal.";
         texto(t);
         guia(t);
         boton("Comenzar", this::efPasoAudio);
@@ -5694,6 +5751,7 @@ public class MainActivity extends Activity {
     // ----- Modo manual -----
 
     private void efManual() {
+        if (efEsVideo) efReiniciar();
         nuevaPantalla("Efectos de sonido, modo manual", this::mostrarMenu);
         texto("En modo manual tienes todas las opciones en esta pantalla, sin pasos guiados.");
         encabezado("Audio");
@@ -7888,9 +7946,6 @@ public class MainActivity extends Activity {
     // COMANDO DE VOZ: BÚSQUEDA DE LOS COMANDOS NUEVOS Y RESPALDO CON GEMINI (versión 1.1)
     // =====================================================================
 
-    private static final int CV_RECORTE_VIDEO = -2;
-    private static final int CV_VELOCIDAD_VIDEO = -3;
-
     private static final String[] CV_UNIR_AUDIOS = {"unir audio", "unir los audio", "unir mis audio",
         "unir dos audio", "juntar audio", "juntar los audio", "combinar audio", "pegar audio",
         "unir pistas", "unir canciones"};
@@ -7900,45 +7955,34 @@ public class MainActivity extends Activity {
         "mas despacio", "acelerar", "ralentizar", "camara lenta", "camara rapida", "apurar"};
 
     /**
-     * Busca el comando entre las palabras que dijo la persona. Devuelve su número, -1 si ninguno
-     * coincide, o CV_RECORTE_VIDEO o CV_VELOCIDAD_VIDEO si pidió algo que aún no existe con videos.
-     * Los comandos nuevos de audio se revisan primero para que «unir audios» no se confunda con
-     * «unir videos».
+     * Busca el comando entre las palabras que dijo la persona. Devuelve su número o -1 si ninguno
+     * coincide. Los comandos de recorte, velocidad y efectos se revisan primero, y la palabra video
+     * decide si es la función de audio o la de video.
      */
     private int cvBuscar(String n) {
         boolean video = n.contains("video");
         for (String k : CV_UNIR_AUDIOS) {
             if (n.contains(k)) return 22;
         }
+        if (n.contains("lista de audio") || n.contains("lista de los audio")
+                || n.contains("mis audios") || n.contains("audios del telefono")) {
+            return 27;
+        }
         for (String k : CV_RECORTAR) {
-            if (n.contains(k)) return video ? CV_RECORTE_VIDEO : 21;
+            if (n.contains(k)) return video ? 24 : 21;
         }
         if (!n.contains("asistente")) {
             for (String k : CV_VELOCIDAD) {
-                if (n.contains(k)) return video ? CV_VELOCIDAD_VIDEO : 23;
+                if (n.contains(k)) return video ? 25 : 23;
             }
         }
+        if (video && n.contains("efecto") && !n.contains("voz")) return 26;
         for (int i = 0; i < CV_CLAVES.length; i++) {
             for (String k : CV_CLAVES[i]) {
                 if (n.contains(k)) return i;
             }
         }
         return -1;
-    }
-
-    private void cvVideoNoDisponible(int codigo) {
-        nuevaPantalla("Todavía no está disponible", this::mostrarComandos);
-        String t = codigo == CV_RECORTE_VIDEO
-                ? "El recorte de video por tiempo todavía no está en la aplicación. Por ahora puedo "
-                + "recortar audios, y también puedes convertir un video en audio para recortarlo."
-                : "Cambiar la velocidad de un video todavía no está en la aplicación. Por ahora "
-                + "puedo cambiar la velocidad de audios.";
-        texto(t);
-        guia(t);
-        boton(codigo == CV_RECORTE_VIDEO ? "Recortar un audio por tiempo"
-                : "Cambiar la velocidad de un audio", () -> cvEjecutar(codigo == CV_RECORTE_VIDEO ? 21 : 23));
-        boton("Volver a los comandos", this::mostrarComandos);
-        boton("Volver al menú", this::mostrarMenu);
     }
 
     /** El nombre corto de un comando: lo que va antes de los dos puntos o del punto. */
@@ -8083,5 +8127,983 @@ public class MainActivity extends Activity {
         boton("Ninguno, hablar otro comando", () ->
                 dictar("Di un comando, por ejemplo: abrir archivos", "es-MX", this::cvEntender));
         boton("Volver a los comandos", this::mostrarComandos);
+    }
+
+    // =====================================================================
+    // LISTA DE AUDIOS DEL TELÉFONO (versión 1.3, sugerencia de Castañeda Music)
+    // =====================================================================
+
+    private static final int PEDIDO_PERMISO_AUDIOS = 41;
+    private Runnable alConcederAudios;
+    private Runnable alNegarAudios;
+
+    private String permisoAudios() {
+        return Build.VERSION.SDK_INT >= 33 ? "android.permission.READ_MEDIA_AUDIO"
+                : Manifest.permission.READ_EXTERNAL_STORAGE;
+    }
+
+    private void respuestaPermisoAudios() {
+        Runnable si = alConcederAudios;
+        Runnable no = alNegarAudios;
+        alConcederAudios = null;
+        alNegarAudios = null;
+        if (checkSelfPermission(permisoAudios()) == PackageManager.PERMISSION_GRANTED) {
+            if (si != null) si.run();
+        } else {
+            aviso("Sin el permiso de música y audio no puedo mostrar la lista. Puedes dárselo a la "
+                    + "aplicación en los ajustes del teléfono, en Permisos.");
+            if (no != null) no.run();
+        }
+    }
+
+    /** El botón del menú principal: se elige un audio y después qué hacer con él. */
+    private void menuListaAudios() {
+        abrirListaAudios(false, uris -> {
+            Uri u = uris.get(0);
+            menuCompartido(u, nombreDe(u), null, false, true);
+        }, null);
+    }
+
+    /** Pide el permiso si hace falta, lee los audios y muestra las formas de verlos. */
+    private void abrirListaAudios(final boolean varios, final Consumer<List<Uri>> alElegir,
+            final Runnable siNoSePuede) {
+        if (checkSelfPermission(permisoAudios()) != PackageManager.PERMISSION_GRANTED) {
+            alConcederAudios = () -> abrirListaAudios(varios, alElegir, siNoSePuede);
+            alNegarAudios = siNoSePuede;
+            requestPermissions(new String[] {permisoAudios()}, PEDIDO_PERMISO_AUDIOS);
+            return;
+        }
+        final boolean[] cancelado = {false};
+        final AlertDialog espera = new AlertDialog.Builder(this)
+                .setTitle("Buscando tus audios")
+                .setMessage("Estoy leyendo la lista de audios del teléfono. Un momento.")
+                .setNegativeButton("Cancelar", (d, w) -> cancelado[0] = true)
+                .setCancelable(false)
+                .create();
+        espera.show();
+        final int id = pantallaId;
+        new Thread(() -> {
+            List<ListaAudios.Pieza> lista = null;
+            String error = null;
+            try {
+                lista = ListaAudios.leer(this);
+            } catch (Throwable e) {
+                Registro.error("leer la lista de audios", e);
+                error = textoError(e);
+            }
+            final List<ListaAudios.Pieza> r = lista;
+            final String falla = error;
+            runOnUiThread(() -> {
+                try {
+                    espera.dismiss();
+                } catch (Exception ignorada) {
+                    // la pantalla ya no existe
+                }
+                if (cancelado[0] || id != pantallaId || isFinishing() || isDestroyed()) return;
+                if (falla != null) {
+                    aviso("No pude leer la lista de audios. " + falla);
+                } else if (r.isEmpty()) {
+                    aviso("No encontré audios en el teléfono.");
+                } else {
+                    laFormas(r, varios, alElegir);
+                }
+            });
+        }).start();
+    }
+
+    private void laFormas(final List<ListaAudios.Pieza> todos, final boolean varios,
+            final Consumer<List<Uri>> alElegir) {
+        final Runnable volverAqui = () -> laFormas(todos, varios, alElegir);
+        new AlertDialog.Builder(this)
+                .setTitle(todos.size() == 1 ? "Hay 1 audio" : "Hay " + todos.size() + " audios")
+                .setItems(new String[] {"Todos, del más reciente al más antiguo", "Todos, por nombre",
+                    "Por carpetas", "Buscar por nombre"}, (d, cual) -> {
+                        if (cual == 0) {
+                            laElegir("Audios recientes", todos, true, varios, alElegir, volverAqui);
+                        } else if (cual == 1) {
+                            laElegir("Audios por nombre", laPorNombre(todos), true, varios, alElegir,
+                                    volverAqui);
+                        } else if (cual == 2) {
+                            laCarpetas(todos, varios, alElegir, volverAqui);
+                        } else {
+                            laBuscar(todos, varios, alElegir, volverAqui);
+                        }
+                    })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private static List<ListaAudios.Pieza> laPorNombre(List<ListaAudios.Pieza> l) {
+        List<ListaAudios.Pieza> r = new ArrayList<>(l);
+        Collections.sort(r, (a, b) -> Carpeta.natural(a.nombre, b.nombre));
+        return r;
+    }
+
+    private void laCarpetas(final List<ListaAudios.Pieza> todos, final boolean varios,
+            final Consumer<List<Uri>> alElegir, final Runnable atras) {
+        final java.util.TreeMap<String, List<ListaAudios.Pieza>> mapa =
+                new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (ListaAudios.Pieza p : todos) {
+            List<ListaAudios.Pieza> l = mapa.get(p.carpeta);
+            if (l == null) {
+                l = new ArrayList<>();
+                mapa.put(p.carpeta, l);
+            }
+            l.add(p);
+        }
+        final List<String> carpetas = new ArrayList<>(mapa.keySet());
+        String[] etiquetas = new String[carpetas.size()];
+        for (int i = 0; i < etiquetas.length; i++) {
+            int n = mapa.get(carpetas.get(i)).size();
+            etiquetas[i] = carpetas.get(i) + ", " + n + (n == 1 ? " audio" : " audios");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Carpetas con audios")
+                .setItems(etiquetas, (d, k) -> laElegir(carpetas.get(k),
+                        laPorNombre(mapa.get(carpetas.get(k))), false, varios, alElegir,
+                        () -> laCarpetas(todos, varios, alElegir, atras)))
+                .setNegativeButton("Volver", (d, w) -> atras.run())
+                .show();
+    }
+
+    private void laBuscar(final List<ListaAudios.Pieza> todos, final boolean varios,
+            final Consumer<List<Uri>> alElegir, final Runnable atras) {
+        final EditText campo = new EditText(this);
+        campo.setSingleLine(true);
+        campo.setHint("Parte del nombre del audio");
+        new AlertDialog.Builder(this)
+                .setTitle("Buscar un audio")
+                .setView(campo)
+                .setPositiveButton("Buscar", (d, w) -> {
+                    String q = normalizar(campo.getText().toString());
+                    List<ListaAudios.Pieza> r = new ArrayList<>();
+                    for (ListaAudios.Pieza p : todos) {
+                        if (!q.isEmpty() && normalizar(p.nombre).contains(q)) r.add(p);
+                    }
+                    if (r.isEmpty()) {
+                        aviso("No encontré audios con ese nombre.");
+                        laBuscar(todos, varios, alElegir, atras);
+                    } else {
+                        laElegir(r.size() == 1 ? "1 resultado" : r.size() + " resultados", r, true,
+                                varios, alElegir, () -> laBuscar(todos, varios, alElegir, atras));
+                    }
+                })
+                .setNegativeButton("Volver", (d, w) -> atras.run())
+                .show();
+    }
+
+    private void laElegir(String titulo, final List<ListaAudios.Pieza> lista, boolean conCarpeta,
+            boolean varios, final Consumer<List<Uri>> alElegir, final Runnable atras) {
+        final String[] etiquetas = new String[lista.size()];
+        for (int i = 0; i < etiquetas.length; i++) {
+            ListaAudios.Pieza p = lista.get(i);
+            etiquetas[i] = p.nombre
+                    + (p.durMs > 0 ? ", " + textoDuracion(p.durMs / 1000) : "")
+                    + (conCarpeta ? ", en " + p.carpeta : "");
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(titulo)
+                .setNegativeButton("Volver", (d, w) -> atras.run());
+        if (varios) {
+            // Se usan en el orden en que se marcan.
+            final java.util.LinkedHashSet<Integer> marcados = new java.util.LinkedHashSet<>();
+            b.setMultiChoiceItems(etiquetas, new boolean[etiquetas.length], (d, k, m) -> {
+                if (m) marcados.add(k);
+                else marcados.remove(k);
+            });
+            b.setPositiveButton("Usar los marcados", (d, w) -> {
+                if (marcados.isEmpty()) {
+                    aviso("No marcaste ningún audio.");
+                    atras.run();
+                    return;
+                }
+                List<Uri> uris = new ArrayList<>();
+                for (int k : marcados) uris.add(lista.get(k).uri);
+                alElegir.accept(uris);
+            });
+        } else {
+            b.setItems(etiquetas, (d, k) -> alElegir.accept(Collections.singletonList(lista.get(k).uri)));
+        }
+        b.show();
+    }
+
+    // =====================================================================
+    // AYUDAS PARA LAS FUNCIONES DE VIDEO DE LA VERSIÓN 1.3
+    // =====================================================================
+
+    /** Pide un video y lee sus datos. */
+    private void elegirVideo(final BiConsumer<Uri, Video.Info> alElegir, final Runnable atras) {
+        elegirArchivo(PEDIDO_VIDEO, "video/*", false, uris -> {
+            final Uri u = uris.get(0);
+            final Video.Info[] info = new Video.Info[1];
+            trabajar("Revisando el video", "Estoy leyendo los datos del video.",
+                    (p, c) -> info[0] = Video.info(this, u),
+                    () -> alElegir.accept(u, info[0]), atras);
+        });
+    }
+
+    /** Lee el sonido de un video a un archivo de trabajo, para escucharlo o editarlo. */
+    private void leerSonido(final Uri u, final Video.Info info, final File destino,
+            final Runnable alTerminar, final Runnable atras) {
+        final File nuevo = new File(destino.getParentFile(), "n_" + destino.getName());
+        trabajar("Preparando el video",
+                "Estoy leyendo el sonido del video. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    nuevo.delete();
+                    if (!info.audio) return;
+                    try {
+                        Audio.decodificar(this, u, nuevo, p, c);
+                    } catch (Exception e) {
+                        nuevo.delete();
+                        throw e;
+                    }
+                },
+                () -> {
+                    destino.delete();
+                    if (info.audio && !nuevo.renameTo(destino)) {
+                        mostrarError("No pude guardar el sonido del video. Revisa el espacio del "
+                                + "teléfono.", atras);
+                        return;
+                    }
+                    alTerminar.run();
+                }, atras);
+    }
+
+    private static String textoVideo(String nombre, Video.Info info) {
+        return "Video: " + nombre + ". Dura " + textoDuracion(Math.round(info.seg))
+                + (info.audio ? "." : " y no tiene sonido.");
+    }
+
+    private void videoGuardado(final Uri uri, String nombre, String extra, String textoOtro,
+            final Runnable otro) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        nuevaPantalla("Video guardado", this::mostrarMenu);
+        String t = "Tu video se guardó en la carpeta Películas, dentro de la carpeta " + Audio.CARPETA
+                + ", con el nombre " + guardado + "." + extra;
+        texto(t);
+        guia("Listo. " + t);
+        boton("Reproducir el video", () -> abrirArchivo(uri, "video/mp4"));
+        boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        boton(textoOtro, otro);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    /** Reproduce unos segundos de un audio de trabajo y lo avisa en estado. */
+    private void oirTramo(final File pcm, long desde, int segundos, final TextView estado,
+            String mientras) {
+        try {
+            final int id = pantallaId;
+            if (tts != null) tts.stop();
+            reproducir(Audio.tramo(pcm, desde, segundos), () -> {
+                if (id == pantallaId) estado.setText("Terminó la escucha.");
+            });
+            estado.setText(mientras);
+        } catch (Exception e) {
+            estado.setText("No pude reproducirlo. " + textoError(e));
+        }
+    }
+
+    // =====================================================================
+    // RECORTAR UN VIDEO POR TIEMPO (versión 1.3, sugerencia de Leo, de México)
+    // =====================================================================
+
+    private Uri rvUri;
+    private String rvNombre;
+    private Video.Info rvInfo;
+    private File rvPcm;
+    private long rvIniMs = 0;
+    private long rvFinMs = 0;
+    private int rvPunto = 0; // 0 punto de corte anterior, 1 siguiente
+    private int rvPaso = 1;
+    private String rvNombreSalida = "Video recortado";
+    private static final long[] RV_PASOS = {10000, 1000, 100, 1};
+
+    private void rvCargar(final Uri u, final String nombre, final Video.Info info,
+            final Runnable alTerminar, final Runnable atras) {
+        final File pcm = cache("recorte_video.pcm");
+        leerSonido(u, info, pcm, () -> {
+            rvUri = u;
+            rvNombre = nombre;
+            rvInfo = info;
+            rvPcm = info.audio ? pcm : null;
+            rvIniMs = 0;
+            rvFinMs = (long) (info.seg * 1000);
+            String base = sinExtension(nombre);
+            rvNombreSalida = base.isEmpty() ? "Video recortado" : base + " recortado";
+            alTerminar.run();
+        }, atras);
+    }
+
+    private void rvBloqueVideo(final Runnable refrescar) {
+        texto(rvUri == null ? "Todavía no elegiste el video." : textoVideo(rvNombre, rvInfo));
+        boton(rvUri == null ? "Elegir el video" : "Cambiar el video", () ->
+                elegirVideo((u, i) -> rvCargar(u, nombreDe(u), i, refrescar, refrescar), refrescar));
+    }
+
+    private static String rvTiempo(long ms) {
+        long m = ms / 60000;
+        long r = ms % 60000;
+        String s = String.format(Locale.US, "%d:%02d", m, r / 1000);
+        if (r % 1000 != 0) {
+            String d = String.format(Locale.US, "%03d", r % 1000);
+            while (d.endsWith("0")) d = d.substring(0, d.length() - 1);
+            s += "," + d;
+        }
+        return s;
+    }
+
+    private String rvResumen() {
+        return "Tramo: desde " + rvTiempo(rvIniMs) + " hasta " + rvTiempo(rvFinMs) + ". Dura "
+                + rvTiempo(Math.max(0, rvFinMs - rvIniMs)) + ".";
+    }
+
+    private boolean rvLeer(EditText ini, EditText fin, TextView estado) {
+        double a = leerTiempo(ini.getText().toString());
+        double b = leerTiempo(fin.getText().toString());
+        long total = (long) (rvInfo.seg * 1000);
+        if (a < 0 || b < 0) {
+            estado.setText("No entendí los tiempos. Escríbelos como 1:05 o 1:05,250.");
+            return false;
+        }
+        long x = Math.round(a * 1000);
+        long y = Math.min(Math.round(b * 1000), total);
+        // Si el final escrito es el último segundo redondeado, se toma el final del video.
+        if (Math.round(b * 1000) > total + 1000) {
+            estado.setText("El final pasa de la duración del video, que es " + rvTiempo(total) + ".");
+            return false;
+        }
+        if (y - x < 100) {
+            estado.setText("El final tiene que estar después del inicio.");
+            return false;
+        }
+        rvIniMs = x;
+        rvFinMs = y;
+        estado.setText(rvResumen());
+        return true;
+    }
+
+    /** Busca dónde empezará de verdad el corte y, con ese dato, sigue. */
+    private void rvConPunto(final TextView estado, final LongConsumer luego) {
+        final Uri u = rvUri;
+        final long ini = rvIniMs * 1000;
+        final boolean siguiente = rvPunto == 1;
+        final int id = pantallaId;
+        estado.setText("Buscando el punto de corte.");
+        new Thread(() -> {
+            long punto = -1;
+            String error = null;
+            try {
+                punto = VideoEdicion.puntoDeCorte(this, u, ini, siguiente);
+            } catch (Throwable e) {
+                error = textoError(e);
+            }
+            final long r = punto;
+            final String falla = error;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                if (falla != null) estado.setText(falla);
+                else if (r >= rvFinMs * 1000) {
+                    estado.setText("Ese punto de corte queda después del final del tramo. Elige "
+                            + "empezar en el punto anterior o alarga el tramo.");
+                } else {
+                    luego.accept(r);
+                }
+            });
+        }).start();
+    }
+
+    private String rvTextoPunto(long us) {
+        long ms = us / 1000;
+        long dif = ms - rvIniMs;
+        if (Math.abs(dif) < 50) return "El corte empezará justo en " + rvTiempo(rvIniMs) + ".";
+        return "El corte empezará en " + rvTiempo(ms) + ", " + rvTiempo(Math.abs(dif))
+                + (dif < 0 ? " antes" : " después") + " de lo que pediste, porque ahí está el punto "
+                + "de corte del video.";
+    }
+
+    private void rvBloqueTramo() {
+        texto("Escribe el inicio y el final como minutos y segundos, con milisegundos si quieres, por "
+                + "ejemplo 1:05,250. El final se respeta casi exacto; el inicio se mueve al punto de "
+                + "corte del video más cercano, a veces unos segundos.");
+        final EditText ini = campoNombre("Inicio", rvTiempo(rvIniMs));
+        final EditText fin = campoNombre("Final", rvTiempo(rvFinMs));
+        final TextView estado = texto(rvResumen());
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Usar los tiempos escritos", () -> rvLeer(ini, fin, estado));
+        ciclo("Paso de ajuste", new String[] {"10 segundos", "1 segundo", "una décima de segundo",
+            "1 milisegundo"}, () -> rvPaso, v -> rvPaso = v);
+        final String[] nombres = {"Inicio antes", "Inicio después", "Final antes", "Final después"};
+        for (int k = 0; k < 4; k++) {
+            final int cual = k;
+            boton(nombres[k], () -> {
+                if (!rvLeer(ini, fin, estado)) return;
+                long total = (long) (rvInfo.seg * 1000);
+                long d = (cual % 2 == 0 ? -1 : 1) * RV_PASOS[rvPaso];
+                if (cual < 2) rvIniMs = Math.max(0, Math.min(rvIniMs + d, rvFinMs - 100));
+                else rvFinMs = Math.min(total, Math.max(rvFinMs + d, rvIniMs + 100));
+                ini.setText(rvTiempo(rvIniMs));
+                fin.setText(rvTiempo(rvFinMs));
+                estado.setText(rvResumen());
+            });
+        }
+        ciclo("El corte empieza en", new String[] {
+            "el punto de corte anterior: no se pierde nada, puede sobrar un poco al principio",
+            "el punto de corte siguiente: no sobra nada antes, puede faltar un poco al principio"},
+                () -> rvPunto, v -> rvPunto = v);
+        boton("Comprobar dónde empezará el corte", () -> {
+            if (rvLeer(ini, fin, estado)) rvConPunto(estado, r -> estado.setText(rvTextoPunto(r)));
+        });
+        if (rvPcm != null) {
+            boton("Escuchar el principio del corte, 5 segundos", () -> {
+                if (!rvLeer(ini, fin, estado)) return;
+                rvConPunto(estado, r -> {
+                    long desde = r * Audio.HZ / 1000000;
+                    int s = (int) Math.max(1, Math.min(5, (rvFinMs * 1000 - r) / 1000000));
+                    oirTramo(rvPcm, desde, s, estado, rvTextoPunto(r) + " Escuchando el principio.");
+                });
+            });
+            boton("Escuchar el final del tramo, 5 segundos", () -> {
+                if (!rvLeer(ini, fin, estado)) return;
+                long desdeMs = Math.max(rvIniMs, rvFinMs - 5000);
+                int s = (int) Math.max(1, Math.round((rvFinMs - desdeMs) / 1000.0));
+                oirTramo(rvPcm, desdeMs * Audio.HZ / 1000, s, estado, "Escuchando el final.");
+            });
+        } else {
+            texto("Este video no tiene sonido, así que no hay nada que escuchar antes de guardar.");
+        }
+        rvCampoIni = ini;
+        rvCampoFin = fin;
+        rvEstado = estado;
+    }
+
+    private EditText rvCampoIni;
+    private EditText rvCampoFin;
+    private TextView rvEstado;
+
+    private void rvBloqueGuardar(final Runnable volverAqui) {
+        final EditText nombre = campoNombre("Nombre del video", rvNombreSalida);
+        boton("Guardar el video recortado", () -> {
+            if (rvCampoIni != null && !rvLeer(rvCampoIni, rvCampoFin, rvEstado)) {
+                aviso(rvEstado.getText().toString());
+                return;
+            }
+            rvNombreSalida = nombre.getText().toString();
+            rvExportar(volverAqui);
+        });
+    }
+
+    private void rvExportar(final Runnable volverAqui) {
+        final Uri video = rvUri;
+        final File pcm = rvPcm;
+        final int giro = rvInfo.giro;
+        final long ini = rvIniMs * 1000;
+        final boolean hastaElFinal = rvFinMs >= (long) (rvInfo.seg * 1000);
+        final long fin = hastaElFinal ? Long.MAX_VALUE : rvFinMs * 1000;
+        final long finAudioMs = rvFinMs;
+        final boolean siguiente = rvPunto == 1;
+        final String nombre = nombreArchivo(rvNombreSalida, "Video recortado") + ".mp4";
+        final File tmp = cache("rv_salida.mp4");
+        final File tmpPcm = cache("rv_tramo.pcm");
+        final File m4a = cache("rv_audio.m4a");
+        final Uri[] resultado = new Uri[1];
+        final long[] real = {0};
+        trabajar("Recortando el video",
+                "Estoy copiando el tramo que elegiste sin volver a comprimir la imagen. Mantén la "
+                        + "aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        real[0] = VideoEdicion.puntoDeCorte(this, video, ini, siguiente);
+                        if (real[0] >= finAudioMs * 1000) {
+                            throw new Exception("El punto de corte queda después del final del tramo. "
+                                    + "Elige empezar en el punto anterior o alarga el tramo.");
+                        }
+                        boolean copia = pcm != null && VideoEdicion.audioCopiable(this, video);
+                        File nuevo = null;
+                        if (pcm != null && !copia) {
+                            Audio.recortarPcm(pcm, tmpPcm, real[0] * Audio.HZ / 1000000,
+                                    finAudioMs * Audio.HZ / 1000, null, c);
+                            Audio.pcmAM4a(tmpPcm, m4a, escalar(p, 0, 40), c);
+                            nuevo = m4a;
+                        }
+                        VideoEdicion.copiar(this, video, nuevo, copia, giro, real[0], fin, 1.0, tmp,
+                                escalar(p, 40, 92), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        tmp.delete();
+                        tmpPcm.delete();
+                        m4a.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre, " " + rvTextoPunto(real[0]),
+                        "Recortar otro tramo del mismo video",
+                        () -> empezar(this::rvPasoTramo, this::rvManual)),
+                volverAqui);
+    }
+
+    private void rvInicio() {
+        nuevaPantalla("Recortar un video por tiempo", this::mostrarMenu);
+        String t = "Vamos a quedarnos con un tramo de un video. Te guiaré en tres pasos: el video, el "
+                + "tramo y guardar. No se vuelve a comprimir la imagen, así que es rápido y no pierde "
+                + "calidad, pero el inicio puede moverse un poco hasta el punto de corte del video.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::rvPasoVideo);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void rvPasoVideo() {
+        nuevaPantalla("Paso 1: el video a recortar", this::rvInicio);
+        guia("Elige el video que quieres recortar.");
+        rvBloqueVideo(this::rvPasoVideo);
+        if (rvUri != null) boton("Siguiente: elegir el tramo", this::rvPasoTramo);
+        boton("Atrás", this::rvInicio);
+    }
+
+    private void rvPasoTramo() {
+        nuevaPantalla("Paso 2: el tramo del video", this::rvPasoVideo);
+        guia("Elige dónde empieza y dónde termina el tramo que quieres conservar.");
+        rvBloqueTramo();
+        boton("Siguiente: guardar", () -> {
+            if (rvLeer(rvCampoIni, rvCampoFin, rvEstado)) rvPasoGuardar();
+        });
+        boton("Atrás", this::rvPasoVideo);
+    }
+
+    private void rvPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar el recorte", this::rvPasoTramo);
+        guia("Último paso. Escribe el nombre y guarda el video.");
+        texto(rvResumen());
+        rvCampoIni = null;
+        rvBloqueGuardar(this::rvPasoGuardar);
+        boton("Atrás", this::rvPasoTramo);
+    }
+
+    private void rvManual() {
+        nuevaPantalla("Recortar un video, modo manual", this::mostrarMenu);
+        encabezado("Video");
+        rvBloqueVideo(this::rvManual);
+        if (rvUri != null) {
+            encabezado("Tramo");
+            rvBloqueTramo();
+            encabezado("Guardar");
+            rvBloqueGuardar(this::rvManual);
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // CAMBIAR LA VELOCIDAD DE UN VIDEO (versión 1.3)
+    // =====================================================================
+
+    private Uri svUri;
+    private String svNombre;
+    private Video.Info svInfo;
+    private File svPcm;
+    private double svVel = 1.5;
+    private boolean svTono = true;
+    private String svDesde = "";
+    private String svNombreSalida = "Video con otra velocidad";
+    private EditText svCampo;
+    private TextView svEstado;
+
+    private void svCargar(final Uri u, final String nombre, final Video.Info info,
+            final Runnable alTerminar, final Runnable atras) {
+        final File pcm = cache("velocidad_video.pcm");
+        leerSonido(u, info, pcm, () -> {
+            svUri = u;
+            svNombre = nombre;
+            svInfo = info;
+            svPcm = info.audio ? pcm : null;
+            svDesde = "";
+            String base = sinExtension(nombre);
+            svNombreSalida = base.isEmpty() ? "Video con otra velocidad" : base + " con otra velocidad";
+            alTerminar.run();
+        }, atras);
+    }
+
+    private void svBloqueVideo(final Runnable refrescar) {
+        texto(svUri == null ? "Todavía no elegiste el video." : textoVideo(svNombre, svInfo));
+        boton(svUri == null ? "Elegir el video" : "Cambiar el video", () ->
+                elegirVideo((u, i) -> svCargar(u, nombreDe(u), i, refrescar, refrescar), refrescar));
+    }
+
+    private String svResumen() {
+        String que = svVel > 1.005 ? "más rápido" : svVel < 0.995 ? "más lento" : "igual";
+        String t = "Velocidad " + textoVel(svVel) + ", " + que + ". El video pasará de "
+                + textoDuracion(Math.round(svInfo.seg)) + " a "
+                + textoDuracion(Math.round(svInfo.seg / svVel)) + ".";
+        if (svPcm != null) {
+            t += svTono ? " El tono de la voz se conserva." : " El tono cambia con la velocidad.";
+        }
+        if (svVel < 0.75) t += " Tan lento, la imagen puede verse a saltos.";
+        if (svVel > 2) t += " Tan rápido, algunos reproductores pueden saltarse imágenes.";
+        return t;
+    }
+
+    private boolean svLeer(EditText campo, TextView estado) {
+        double v = leerVelocidad(campo.getText().toString());
+        if (v < Edicion.VEL_MIN || v > Edicion.VEL_MAX) {
+            estado.setText("Escribe una velocidad entre 0,25 y 4, por ejemplo 1,5 o 0,75.");
+            return false;
+        }
+        svVel = v;
+        estado.setText(svResumen());
+        return true;
+    }
+
+    private void svBloqueVelocidad() {
+        texto("Escribe la velocidad como un número: 1 es la normal, 2 es el doble de rápido y 0,5 es "
+                + "la mitad. Va de 0,25 a 4.");
+        final EditText campo = campoNombre("Velocidad del video", textoVel(svVel));
+        final TextView estado = texto(svResumen());
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        for (final double v : VV_PRESETS) {
+            boton("Poner la velocidad " + textoVel(v) + (v < 1 ? ", más lenta" : ", más rápida"), () -> {
+                svVel = v;
+                campo.setText(textoVel(v));
+                estado.setText(svResumen());
+            });
+        }
+        boton("Usar la velocidad escrita", () -> svLeer(campo, estado));
+        if (svPcm != null) {
+            ciclo("Tono", new String[] {"Conservar el tono de la voz",
+                "Cambiar el tono con la velocidad, como un casete"}, () -> svTono ? 0 : 1, v -> {
+                    svTono = v == 0;
+                    estado.setText(svResumen());
+                });
+            final EditText desde = campoNombre("Escuchar desde (minutos:segundos, vacío para el "
+                    + "principio)", svDesde);
+            final TextView oido = texto("");
+            oido.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            boton("Escuchar 20 segundos del sonido con la nueva velocidad", () -> {
+                if (!svLeer(campo, estado)) {
+                    oido.setText(estado.getText());
+                    return;
+                }
+                svDesde = desde.getText().toString();
+                svEscuchar(oido);
+            });
+        }
+        svCampo = campo;
+        svEstado = estado;
+    }
+
+    private void svEscuchar(final TextView estado) {
+        double seg = svDesde.trim().isEmpty() ? 0 : leerTiempo(svDesde);
+        final long desde = Math.round(seg * Audio.HZ);
+        if (seg < 0 || desde >= svPcm.length() / Audio.BYTES_MARCO) {
+            estado.setText("No entendí ese momento, o pasa del final del video.");
+            return;
+        }
+        detenerVista();
+        if (tts != null) tts.stop();
+        final int id = pantallaId;
+        final File pcm = svPcm;
+        final double vel = svVel;
+        final boolean tono = svTono;
+        final File t1 = cache("sv_prev_a.pcm");
+        final File t2 = cache("sv_prev_b.pcm");
+        estado.setText("Preparando la vista previa.");
+        new Thread(() -> {
+            short[] datos = null;
+            String error = null;
+            try {
+                datos = Edicion.vistaPreviaVelocidad(pcm, vel, tono, desde, 20, t1, t2);
+            } catch (Throwable e) {
+                error = textoError(e);
+            }
+            final short[] d = datos;
+            final String falla = error;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                if (falla != null) {
+                    estado.setText(falla);
+                    return;
+                }
+                estado.setText("Escuchando con la velocidad " + textoVel(vel) + ".");
+                reproducir(d, () -> {
+                    if (id == pantallaId) estado.setText("Terminó la vista previa.");
+                });
+            });
+        }).start();
+    }
+
+    private void svBloqueGuardar(final Runnable volverAqui) {
+        final EditText nombre = campoNombre("Nombre del video", svNombreSalida);
+        boton("Guardar el video con la nueva velocidad", () -> {
+            if (svCampo != null && !svLeer(svCampo, svEstado)) {
+                aviso(svEstado.getText().toString());
+                return;
+            }
+            if (Math.abs(svVel - 1) < 0.005) {
+                aviso("Con velocidad 1 el video queda igual. Elige otra velocidad.");
+                return;
+            }
+            svNombreSalida = nombre.getText().toString();
+            svExportar(volverAqui);
+        });
+    }
+
+    private void svExportar(final Runnable volverAqui) {
+        final Uri video = svUri;
+        final File pcm = svPcm;
+        final int giro = svInfo.giro;
+        final double vel = svVel;
+        final boolean tono = svTono;
+        final String nombre = nombreArchivo(svNombreSalida, "Video con otra velocidad") + ".mp4";
+        final File tmp = cache("sv_salida.mp4");
+        final File tmpPcm = cache("sv_audio.pcm");
+        final File m4a = cache("sv_audio.m4a");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Cambiando la velocidad del video",
+                "Estoy cambiando la velocidad y guardando el video. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        File nuevo = null;
+                        if (pcm != null) {
+                            Edicion.velocidad(pcm, tmpPcm, vel, tono, escalar(p, 0, 45), c);
+                            Audio.pcmAM4a(tmpPcm, m4a, escalar(p, 45, 65), c);
+                            tmpPcm.delete();
+                            nuevo = m4a;
+                        }
+                        VideoEdicion.copiar(this, video, nuevo, false, giro, 0, Long.MAX_VALUE, vel,
+                                tmp, escalar(p, 65, 92), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        tmp.delete();
+                        tmpPcm.delete();
+                        m4a.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre, "",
+                        "Probar otra velocidad con el mismo video",
+                        () -> empezar(this::svPasoVelocidad, this::svManual)),
+                volverAqui);
+    }
+
+    private void svInicio() {
+        nuevaPantalla("Cambiar la velocidad de un video", this::mostrarMenu);
+        String t = "Vamos a poner un video más rápido o más lento. Te guiaré en tres pasos: el video, "
+                + "la velocidad y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::svPasoVideo);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void svPasoVideo() {
+        nuevaPantalla("Paso 1: el video para la velocidad", this::svInicio);
+        guia("Elige el video al que quieres cambiarle la velocidad.");
+        svBloqueVideo(this::svPasoVideo);
+        if (svUri != null) boton("Siguiente: elegir la velocidad", this::svPasoVelocidad);
+        boton("Atrás", this::svInicio);
+    }
+
+    private void svPasoVelocidad() {
+        nuevaPantalla("Paso 2: la velocidad del video", this::svPasoVideo);
+        guia("Elige la velocidad. Si el video tiene sonido, puedes escuchar cómo queda.");
+        svBloqueVelocidad();
+        boton("Siguiente: guardar", () -> {
+            if (svLeer(svCampo, svEstado)) svPasoGuardar();
+        });
+        boton("Atrás", this::svPasoVideo);
+    }
+
+    private void svPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar el video", this::svPasoVelocidad);
+        guia("Último paso. Escribe el nombre y guarda el video.");
+        texto(svResumen());
+        svCampo = null;
+        svBloqueGuardar(this::svPasoGuardar);
+        boton("Atrás", this::svPasoVelocidad);
+    }
+
+    private void svManual() {
+        nuevaPantalla("Velocidad de un video, modo manual", this::mostrarMenu);
+        encabezado("Video");
+        svBloqueVideo(this::svManual);
+        if (svUri != null) {
+            encabezado("Velocidad");
+            svBloqueVelocidad();
+            encabezado("Guardar");
+            svBloqueGuardar(this::svManual);
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // EFECTOS DE SONIDO EN UN VIDEO, CON MIS EFECTOS (versión 1.3)
+    // =====================================================================
+
+    private boolean efEsVideo = false; // los efectos colocados son para un video
+    private Uri evUri;
+    private Video.Info evInfo;
+    private File evConSonido;
+    private File evSilencio;
+    private int evModo = 0; // 0 conservar el sonido del video, 1 solo los efectos
+
+    private void evCargar(final Uri u, final String nombre, final Video.Info info,
+            final Runnable alTerminar, final Runnable atras) {
+        final File original = cache("ev_original.pcm");
+        final File conSonido = cache("ev_sonido_n.pcm");
+        final File silencio = cache("ev_silencio_n.pcm");
+        final long marcos = Math.max(1, Math.round(info.seg * Audio.HZ));
+        trabajar("Preparando el video",
+                "Estoy leyendo el sonido del video. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        original.delete();
+                        if (info.audio) {
+                            Audio.decodificar(this, u, original, escalar(p, 0, 80), c);
+                            VideoEdicion.ajustarLargo(original, conSonido, marcos, c);
+                        }
+                        VideoEdicion.ajustarLargo(null, silencio, marcos, c);
+                    } finally {
+                        original.delete();
+                    }
+                },
+                () -> {
+                    efReiniciar();
+                    File a = cache("ev_sonido.pcm");
+                    File b = cache("ev_silencio.pcm");
+                    a.delete();
+                    b.delete();
+                    if (!silencio.renameTo(b) || (info.audio && !conSonido.renameTo(a))) {
+                        mostrarError("No pude preparar el video. Revisa el espacio del teléfono.", atras);
+                        return;
+                    }
+                    efEsVideo = true;
+                    evUri = u;
+                    evInfo = info;
+                    evConSonido = info.audio ? a : null;
+                    evSilencio = b;
+                    evModo = info.audio ? 0 : 1;
+                    efPcm = info.audio ? a : b;
+                    efMarcos = marcos;
+                    efNombre = nombre;
+                    String base = sinExtension(nombre);
+                    efNombreSalida = base.isEmpty() ? "Video con efectos" : base + " con efectos";
+                    alTerminar.run();
+                }, atras);
+    }
+
+    private void evBloqueVideo(final Runnable refrescar) {
+        boolean hay = efEsVideo && efPcm != null;
+        texto(hay ? textoVideo(efNombre, evInfo) : "Todavía no elegiste el video.");
+        boton(hay ? "Cambiar el video" : "Elegir el video", () ->
+                elegirVideo((u, i) -> evCargar(u, nombreDe(u), i, refrescar, refrescar), refrescar));
+        if (hay && evConSonido != null) {
+            ciclo("Sonido del video", new String[] {"conservarlo y sumar los efectos",
+                "quitarlo y dejar solo los efectos"}, () -> evModo, v -> {
+                    evModo = v;
+                    efPcm = v == 0 ? evConSonido : evSilencio;
+                });
+        }
+    }
+
+    private void evBloqueGuardar(final Runnable volverAqui) {
+        if (efColocados.isEmpty()) {
+            texto("Coloca al menos un efecto para poder guardar el video.");
+            return;
+        }
+        texto("Se guarda el video con " + efColocados.size()
+                + (efColocados.size() == 1 ? " efecto" : " efectos") + " en sus momentos. Si un "
+                + "efecto pasa del final del video, se corta ahí.");
+        final EditText nombre = campoNombre("Nombre del video", efNombreSalida);
+        boton("Guardar el video con los efectos", () -> {
+            efNombreSalida = nombre.getText().toString();
+            evExportar(volverAqui);
+        });
+    }
+
+    private void evExportar(final Runnable volverAqui) {
+        final String nombre = nombreArchivo(efNombreSalida, "Video con efectos") + ".mp4";
+        final File pcm = efPcm;
+        final EfArreglos a = efArreglos(efColocados);
+        final Uri video = evUri;
+        final int giro = evInfo.giro;
+        final double seg = evInfo.seg;
+        final File m4a = cache("ev_salida.m4a");
+        final File tmp = cache("ev_salida.mp4");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Poniendo los efectos en el video",
+                "Estoy mezclando los efectos y guardando el video. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        m4a.delete();
+                        tmp.delete();
+                        Audio.exportarEfectos(pcm, a.archivos, a.segundos, a.volumenes, false, m4a,
+                                escalar(p, 0, 70), c);
+                        Video.unirConAudio(this, video, m4a, giro, seg, tmp, escalar(p, 70, 92), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        m4a.delete();
+                        tmp.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre, "", "Cambiar los efectos de este video",
+                        () -> empezar(this::evPasoColocar, this::evManual)),
+                volverAqui);
+    }
+
+    private void evInicio() {
+        if (!efEsVideo) efReiniciar();
+        nuevaPantalla("Efectos de sonido en un video", this::mostrarMenu);
+        String t = "Vamos a poner tus efectos de sonido en momentos exactos de un video. Te guiaré en "
+                + "cuatro pasos: el video, Mis efectos, colocar los efectos y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::evPasoVideo);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void evPasoVideo() {
+        nuevaPantalla("Paso 1: el video para los efectos", this::evInicio);
+        guia("Elige el video y decide si conservas su sonido.");
+        evBloqueVideo(this::evPasoVideo);
+        if (efEsVideo && efPcm != null) boton("Siguiente: Mis efectos", this::evPasoBiblioteca);
+        boton("Atrás", this::evInicio);
+    }
+
+    private void evPasoBiblioteca() {
+        nuevaPantalla("Paso 2: tus efectos para el video", this::evPasoVideo);
+        guia("Aquí están tus efectos de sonido. Agrega los que quieras desde tu teléfono.");
+        efBloqueBiblioteca(this::evPasoBiblioteca);
+        if (efLista().length > 0) boton("Siguiente: colocar los efectos", this::evPasoColocar);
+        boton("Atrás", this::evPasoVideo);
+    }
+
+    private void evPasoColocar() {
+        nuevaPantalla("Paso 3: colocar los efectos en el video", this::evPasoBiblioteca);
+        guia("Coloca cada efecto en el momento exacto del video. Puedes escuchar cómo queda.");
+        efBloqueColocar(this::evPasoColocar);
+        if (!efColocados.isEmpty()) boton("Siguiente: guardar", this::evPasoGuardar);
+        boton("Atrás", this::evPasoBiblioteca);
+    }
+
+    private void evPasoGuardar() {
+        nuevaPantalla("Paso 4: guardar el video con efectos", this::evPasoColocar);
+        guia("Último paso. Escribe el nombre y guarda el video.");
+        evBloqueGuardar(this::evPasoGuardar);
+        boton("Atrás", this::evPasoColocar);
+    }
+
+    private void evManual() {
+        if (!efEsVideo) efReiniciar();
+        nuevaPantalla("Efectos en un video, modo manual", this::mostrarMenu);
+        encabezado("Video");
+        evBloqueVideo(this::evManual);
+        if (efEsVideo && efPcm != null) {
+            encabezado("Mis efectos");
+            efBloqueBiblioteca(this::evManual);
+            encabezado("Efectos colocados");
+            efBloqueColocar(this::evManual);
+            encabezado("Guardar");
+            evBloqueGuardar(this::evManual);
+        }
+        boton("Volver al menú", this::mostrarMenu);
     }
 }
