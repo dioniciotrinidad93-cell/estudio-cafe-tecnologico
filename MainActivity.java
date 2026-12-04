@@ -41,6 +41,7 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -66,11 +67,13 @@ import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongConsumer;
+import java.util.function.LongSupplier;
 
 /**
- * Estudio Café Tecnológico, versión 1.3.
+ * Estudio Café Tecnológico, versión 1.4.
  * Interfaz hecha por código, pensada para lectores de pantalla (TalkBack, Jieshuo, Prudence):
- * solo botones y textos claros, sin iconos ni gestos de arrastrar.
+ * botones y textos claros, sin iconos; las barras de desplazamiento tienen siempre botones que
+ * hacen lo mismo.
  *
  * Funciones: grabar audio con el micrófono (que sigue grabando aunque salgas de la aplicación),
  * mezclar audio con música de fondo (con bajada automática de la música y la opción de usar solo un
@@ -95,7 +98,8 @@ import java.util.function.LongConsumer;
  * la aplicación (predeterminado, claro u oscuro; sugerencia de Andrés, de Ecuador) y Optimizar para
  * mi teléfono, y las imágenes de un video también se pueden agregar desde una carpeta entera. Cada una puede usarse con el asistente (pasos guiados y voz del
  * teléfono) o en modo manual. Desde la versión 1.3 se puede recortar un video por tiempo, cambiar su
- * velocidad, ponerle efectos de sonido propios y elegir audios de la lista de audios del teléfono. El botón Más opciones, arriba a la derecha, trae Salir.
+ * velocidad, ponerle efectos de sonido propios y elegir audios de la lista de audios del teléfono. Desde la versión 1.4 los recortes de audio y
+ * video y los efectos de sonido se pueden marcar con un botón mientras se escucha. El botón Más opciones, arriba a la derecha, trae Salir.
  */
 public class MainActivity extends Activity {
 
@@ -1221,6 +1225,7 @@ public class MainActivity extends Activity {
     // ---------- Vista previa ----------
 
     private void detenerVista() {
+        detenerEscucha();
         if (pista != null) {
             try {
                 pista.stop();
@@ -1286,7 +1291,7 @@ public class MainActivity extends Activity {
         boton("Describir una imagen y hacerle preguntas", () -> entrar(this::dsInicio, this::dsManual));
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
         boton("Convertir un video en audio", () -> entrar(this::eaInicio, this::eaManual));
-        boton("Recortar un video por tiempo", () -> entrar(this::rvInicio, this::rvManual));
+        boton("Recortar un video", () -> entrar(this::rvInicio, this::rvManual));
         boton("Cambiar la velocidad de un video", () -> entrar(this::svInicio, this::svManual));
         boton("Agregar efectos de sonido a un video", () -> entrar(this::evInicio, this::evManual));
         boton("Lista de audios del teléfono", this::menuListaAudios);
@@ -1296,7 +1301,7 @@ public class MainActivity extends Activity {
         boton("Unir videos del teléfono", () -> entrar(this::uvInicio, this::uvManual));
         boton("Cambiar la voz de un audio con efectos y ecualizador", () ->
                 entrar(this::vzInicio, this::vzManual));
-        boton("Recortar un audio por tiempo", () -> entrar(this::rcInicio, this::rcManual));
+        boton("Recortar un audio", () -> entrar(this::rcInicio, this::rcManual));
         boton("Unir audios en uno solo", () -> entrar(this::uaInicio, this::uaManual));
         boton("Cambiar la velocidad de un audio", () -> entrar(this::vvInicio, this::vvManual));
         boton("Transcribir un audio a texto", () -> entrar(this::trInicio, this::trManual));
@@ -1629,7 +1634,7 @@ public class MainActivity extends Activity {
                 aviso("Video elegido: " + nombre);
                 empezar(this::avPasoAudio, this::avManual);
             });
-            boton("Recortar este video por tiempo", () -> rvCargar(u, nombre, info,
+            boton("Recortar este video", () -> rvCargar(u, nombre, info,
                     () -> empezar(this::rvPasoTramo, this::rvManual), this::mostrarMenu));
             boton("Cambiar la velocidad de este video", () -> svCargar(u, nombre, info,
                     () -> empezar(this::svPasoVelocidad, this::svManual), this::mostrarMenu));
@@ -1651,7 +1656,7 @@ public class MainActivity extends Activity {
         boton("Cambiarle la voz con efectos", () ->
                 vzCargar(u, nombre, () -> empezar(this::vzPasoEfecto, this::vzManual),
                         this::mostrarMenu));
-        boton("Recortarlo por tiempo", () ->
+        boton("Recortarlo", () ->
                 rcCargar(u, nombre, () -> empezar(this::rcPasoTramo, this::rcManual),
                         this::mostrarMenu));
         boton("Cambiarle la velocidad", () ->
@@ -5109,10 +5114,10 @@ public class MainActivity extends Activity {
         "Unir videos: une varios videos del teléfono en uno solo.",
         "ElevenLabs o generar un efecto: crea un efecto de sonido a partir de una descripción.",
         "Mis efectos o efectos de sonido: pone tus efectos de sonido en momentos exactos de un audio.",
-        "Recortar un audio: conserva solo un tramo de un audio, o quita un tramo, por tiempo.",
+        "Recortar un audio: marca un tramo mientras escuchas, y consérvalo o elimínalo.",
         "Unir audios: une dos o más audios en uno solo.",
         "Velocidad: cambia la velocidad de un audio, más rápido o más lento.",
-        "Recortar un video: conserva solo un tramo de un video, por tiempo.",
+        "Recortar un video: marca un tramo mientras escuchas, y consérvalo o elimínalo.",
         "Velocidad de video: cambia la velocidad de un video, más rápido o más lento.",
         "Efectos en un video: pone tus efectos de sonido en momentos exactos de un video.",
         "Lista de audios: muestra los audios del teléfono, todos o por carpetas."
@@ -5360,6 +5365,7 @@ public class MainActivity extends Activity {
         efNombre = null;
         efMarcos = 0;
         efColocados.clear();
+        efMarcas = null;
         efNombreSalida = "Audio con efectos";
     }
 
@@ -5383,6 +5389,7 @@ public class MainActivity extends Activity {
             efPcm = pcm;
             efMarcos = marcos;
             efColocados.clear();
+            efMarcas = null;
             int punto = nombre.lastIndexOf('.');
             efNombreSalida = (punto > 0 ? nombre.substring(0, punto) : nombre) + " con efectos";
             alTerminar.run();
@@ -5522,7 +5529,14 @@ public class MainActivity extends Activity {
         texto(n == 0 ? "Todavía no colocaste ningún efecto en el audio."
                 : "Tienes " + n + (n == 1 ? " efecto colocado." : " efectos colocados.")
                 + " Toca uno para cambiar el momento, el volumen o quitarlo.");
-        boton("Colocar un efecto en un momento exacto", () -> efColocar(-1, refrescar));
+        boton("Colocar un efecto escuchando", () -> efEscuchar("Poner un efecto aquí", -1,
+                p -> {
+                    Colocado c = new Colocado();
+                    c.efecto = efNombres().length > 0 ? efNombres()[0] : "";
+                    c.seg = p;
+                    efColocar(-1, refrescar, c);
+                }, refrescar));
+        boton("Colocar un efecto escribiendo el momento", () -> efColocar(-1, refrescar));
         for (int i = 0; i < n; i++) {
             final int idx = i;
             Colocado c = efColocados.get(i);
@@ -5531,14 +5545,57 @@ public class MainActivity extends Activity {
         }
     }
 
+    private Marcas efMarcas; // la posición de escucha para colocar efectos
+
+    /** Una pantalla para escuchar el audio, o el sonido del video, y elegir un momento. */
+    private void efEscuchar(String textoBoton, double desdeSeg,
+            final Consumer<Double> elegido, final Runnable atras) {
+        if (efNombres().length == 0) {
+            aviso("Primero agrega efectos a Mis efectos.");
+            return;
+        }
+        // Aunque el video se guarde solo con los efectos, para ubicarse se escucha su sonido.
+        File pcm = efEsVideo && evConSonido != null ? evConSonido : efPcm;
+        if (efEsVideo && evConSonido == null) {
+            aviso("Este video no tiene sonido: escribe el momento.");
+            return;
+        }
+        if (efMarcas == null || !efMarcas.pcm.equals(pcm)) {
+            efMarcas = new Marcas(pcm, pcm.length() / Audio.BYTES_MARCO);
+        }
+        final Marcas m = efMarcas;
+        if (desdeSeg >= 0) m.pos = Math.min(m.total, Math.round(desdeSeg * Audio.HZ));
+        nuevaPantalla("Elegir el momento escuchando", atras);
+        String t = "Escucha y, cuando llegues al punto donde quieres el efecto, toca " + textoBoton
+                + ".";
+        texto(t);
+        guia(t);
+        final SeekBar[] posicion = new SeekBar[1];
+        bloqueReproductor(m, posicion, null);
+        boton(textoBoton, () -> {
+            long p = momentoActual(m);
+            // En décimas, hacia abajo, para no pasar nunca del final.
+            elegido.accept(Math.floor(p * 10.0 / Audio.HZ) / 10.0);
+        });
+        boton("Cancelar", atras);
+    }
+
     private void efColocar(final int idx, final Runnable regreso) {
+        efColocar(idx, regreso, null);
+    }
+
+    private void efColocar(final int idx, final Runnable regreso, final Colocado inicial) {
         final String[] nombres = efNombres();
         if (nombres.length == 0) {
             aviso("Primero agrega efectos a Mis efectos.");
             return;
         }
         final Colocado c = new Colocado();
-        if (idx >= 0) {
+        if (inicial != null) {
+            c.efecto = inicial.efecto;
+            c.seg = inicial.seg;
+            c.vol = inicial.vol;
+        } else if (idx >= 0) {
             Colocado o = efColocados.get(idx);
             c.efecto = o.efecto;
             c.seg = o.seg;
@@ -5547,8 +5604,8 @@ public class MainActivity extends Activity {
             c.efecto = nombres[0];
         }
         nuevaPantalla(idx < 0 ? "Colocar un efecto" : "Cambiar un efecto colocado", regreso);
-        texto("Elige el efecto, escribe el momento exacto del audio en que debe sonar y ajusta el "
-                + "volumen. El audio dura " + formatoTiempo(efMarcos) + ".");
+        texto("Elige el efecto, revisa el momento en que debe sonar y ajusta el volumen. El audio "
+                + "dura " + formatoTiempo(efMarcos) + ".");
         final TextView etiqueta = texto("Efecto: " + c.efecto + ".");
         etiqueta.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         boton("Elegir otro efecto", () -> new AlertDialog.Builder(this)
@@ -5561,6 +5618,14 @@ public class MainActivity extends Activity {
                 .show());
         final EditText campo = campoNombre("Momento en que suena. Escribe minutos y segundos, por "
                 + "ejemplo 0:12 o 1:05,5. También sirve solo segundos: 12,5", efSegundos(c.seg));
+        boton("Elegir el momento escuchando", () -> {
+            double antes = leerTiempo(campo.getText().toString());
+            if (antes >= 0) c.seg = antes;
+            efEscuchar("Usar este momento", Math.max(0, c.seg), p -> {
+                c.seg = p;
+                efColocar(idx, regreso, c);
+            }, () -> efColocar(idx, regreso, c));
+        });
         ajustador("Volumen del efecto", () -> c.vol, " por ciento", "Bajar el volumen",
                 "Subir el volumen", () -> c.vol = Math.max(10, c.vol - 10),
                 () -> c.vol = Math.min(200, c.vol + 10), null);
@@ -5730,8 +5795,8 @@ public class MainActivity extends Activity {
 
     private void efPasoColocar() {
         nuevaPantalla("Paso 3: colocar los efectos", this::efPasoBiblioteca);
-        String t = "Coloca cada efecto en el momento exacto del audio. Puedes escuchar cómo queda "
-                + "antes de guardarlo.";
+        String t = "Coloca cada efecto escuchando: pausas donde lo quieres y lo pones ahí. Puedes "
+                + "oír cómo queda antes de guardarlo.";
         texto(t);
         guia(t);
         efBloqueColocar(this::efPasoColocar);
@@ -7022,6 +7087,301 @@ public class MainActivity extends Activity {
     }
 
     // =====================================================================
+    // ESCUCHAR, PAUSAR Y MARCAR (versión 1.4, sugerencia de Guillermo, de Argentina)
+    // =====================================================================
+
+    /** La posición de escucha y las marcas puestas en un audio de trabajo. Todo en marcos. */
+    private static final class Marcas {
+        File pcm;
+        long total;
+        long pos = 0;
+        long ini = -1; // -1: sin marca
+        long fin = -1;
+
+        Marcas(File pcm, long total) {
+            this.pcm = pcm;
+            this.total = total;
+        }
+
+        long desde() {
+            return ini < 0 ? 0 : ini;
+        }
+
+        long hasta() {
+            return fin < 0 ? total : fin;
+        }
+    }
+
+    private final Reproductor reproductor = new Reproductor();
+    private Marcas escuchando; // las marcas del audio que suena
+    private boolean escuchaPrevia; // suena una comprobación: no mueve la posición
+
+    private void detenerEscucha() {
+        if (!reproductor.sonando()) return;
+        long p = reproductor.parar();
+        if (escuchando != null && !escuchaPrevia && p >= 0) escuchando.pos = p;
+    }
+
+    /** Un momento dicho con palabras, con décimas de segundo. */
+    private static String textoMomento(long marcos) {
+        long d = Math.round(marcos * 10.0 / Audio.HZ);
+        long m = d / 600;
+        long s = (d % 600) / 10;
+        long x = d % 10;
+        String t = m > 0 ? m + (m == 1 ? " minuto, " : " minutos, ") : "";
+        return t + s + (x > 0 ? "," + x : "") + (s == 1 && x == 0 ? " segundo" : " segundos");
+    }
+
+    private void escuchar(final Marcas m, long desde, long hasta, final boolean previa,
+            final TextView estado, final Runnable alLlegar) {
+        detenerVista();
+        if (tts != null) tts.stop();
+        final int id = pantallaId;
+        escuchando = m;
+        escuchaPrevia = previa;
+        // Mientras se escucha no se cambia ningún texto, para que el lector no hable encima.
+        estado.setKeepScreenOn(true);
+        try {
+            reproductor.reproducir(m.pcm, desde, hasta, error -> {
+                if (id != pantallaId) return;
+                estado.setKeepScreenOn(false);
+                if (error != null) {
+                    estado.setText(error);
+                    return;
+                }
+                if (!previa) m.pos = hasta;
+                if (alLlegar != null) alLlegar.run();
+            });
+        } catch (Exception e) {
+            estado.setText("No pude reproducirlo. " + textoError(e));
+        }
+    }
+
+    /** Un lugar del audio que se mueve con una barra, de décima en décima de segundo. */
+    private SeekBar barra(final String nombre, final long total, final LongSupplier valor,
+            final LongConsumer cambiar) {
+        final long paso = Audio.HZ / 10;
+        texto(nombre);
+        final SeekBar b = new SeekBar(this);
+        b.setMax((int) Math.min(Integer.MAX_VALUE, total / paso));
+        b.setContentDescription(nombre);
+        ponerBarra(b, valor.getAsLong());
+        b.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar v, int p, boolean persona) {
+                if (!persona) return;
+                cambiar.accept(Math.min(total, p * paso));
+                ponerBarra(b, valor.getAsLong());
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar v) {
+                // no hace falta
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar v) {
+                // no hace falta
+            }
+        });
+        // Con el lector de pantalla cada gesto mueve un segundo, también en audios largos.
+        b.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public boolean performAccessibilityAction(View v, int accion, Bundle datos) {
+                int d = accion == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD ? 10
+                        : accion == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD ? -10 : 0;
+                if (d == 0) return super.performAccessibilityAction(v, accion, datos);
+                int p = Math.max(0, Math.min(b.getMax(), b.getProgress() + d));
+                cambiar.accept(Math.min(total, p * paso));
+                ponerBarra(b, valor.getAsLong());
+                return true;
+            }
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        contenido.addView(b, lp);
+        return b;
+    }
+
+    private void ponerBarra(SeekBar b, long marcos) {
+        b.setProgress((int) (marcos / (Audio.HZ / 10)));
+        if (Build.VERSION.SDK_INT >= 30) b.setStateDescription(textoMomento(marcos));
+    }
+
+    /** Los botones para escuchar: reproducir o pausar, saltar y una barra de posición. */
+    private TextView bloqueReproductor(final Marcas m, final SeekBar[] posicion,
+            final Runnable alMover) {
+        final TextView estado = texto("Estás en " + textoMomento(m.pos) + ". El audio dura "
+                + textoMomento(m.total) + ".");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        final Runnable alFinal = () -> {
+            ponerBarra(posicion[0], m.pos);
+            estado.setText("Llegaste al final del audio.");
+        };
+        boton("Reproducir o pausar", () -> {
+            if (reproductor.sonando()) {
+                detenerEscucha();
+                ponerBarra(posicion[0], m.pos);
+                estado.setText("En pausa en " + textoMomento(m.pos) + ".");
+            } else {
+                if (m.pos >= m.total) m.pos = 0;
+                escuchar(m, m.pos, m.total, false, estado, alFinal);
+            }
+        });
+        final String[] nombres = {"Retroceder 5 segundos", "Adelantar 5 segundos",
+            "Retroceder 1 segundo", "Adelantar 1 segundo", "Volver al principio"};
+        final int[] saltos = {-5, 5, -1, 1, 0};
+        for (int k = 0; k < nombres.length; k++) {
+            final int salto = saltos[k];
+            boton(nombres[k], () -> {
+                boolean sonaba = reproductor.sonando() && !escuchaPrevia;
+                detenerEscucha();
+                m.pos = salto == 0 ? 0
+                        : Math.max(0, Math.min(m.total, m.pos + (long) salto * Audio.HZ));
+                ponerBarra(posicion[0], m.pos);
+                if (sonaba) escuchar(m, m.pos, m.total, false, estado, alFinal);
+                else estado.setText("Estás en " + textoMomento(m.pos) + ".");
+                if (alMover != null) alMover.run();
+            });
+        }
+        posicion[0] = barra("Barra de posición", m.total, () -> m.pos, v -> {
+            detenerEscucha();
+            m.pos = v;
+            estado.setText("Estás en " + textoMomento(v) + ".");
+        });
+        return estado;
+    }
+
+    /** Detiene la escucha, si la hay, y devuelve el momento en que va. */
+    private long momentoActual(Marcas m) {
+        long p = reproductor.sonando() ? reproductor.posicion() : m.pos;
+        detenerEscucha();
+        m.pos = Math.max(0, Math.min(m.total, p));
+        return m.pos;
+    }
+
+    private static String textoMarcas(Marcas m) {
+        String a = m.ini < 0 ? "Sin marca de inicio: la selección empieza al principio."
+                : "Inicio marcado en " + textoMomento(m.ini) + ".";
+        String b = m.fin < 0 ? "Sin marca de fin: la selección llega hasta el final."
+                : "Fin marcado en " + textoMomento(m.fin) + ".";
+        return a + " " + b + " La selección dura " + textoMomento(m.hasta() - m.desde()) + ".";
+    }
+
+    /** Pone una marca. Devuelve lo que hay que decirle a la persona. */
+    private String marcar(Marcas m, boolean esInicio, long p) {
+        long minimo = Audio.HZ / 10;
+        if (esInicio) {
+            m.ini = Math.max(0, Math.min(p, m.total - minimo));
+            if (m.fin >= 0 && m.fin - m.ini < minimo) {
+                m.fin = -1;
+                return "Inicio marcado en " + textoMomento(m.ini) + ". Borré la marca de fin porque "
+                        + "quedaba antes.";
+            }
+            return "Inicio marcado en " + textoMomento(m.ini) + ".";
+        }
+        if (p - m.desde() < minimo) {
+            return "No puse la marca: el fin tiene que estar después del inicio.";
+        }
+        m.fin = Math.min(p, m.total);
+        return "Fin marcado en " + textoMomento(m.fin) + ".";
+    }
+
+    /** Escuchar, marcar el inicio y el fin, ajustar las marcas y comprobar la selección. */
+    private void bloqueMarcas(final Marcas m) {
+        texto("Toca Reproducir o pausar y escucha. Cuando llegues al punto, toca Marcar inicio aquí "
+                + "o Marcar fin aquí: el audio se detiene y queda la marca.");
+        final SeekBar[] posicion = new SeekBar[1];
+        final SeekBar[] barras = new SeekBar[2];
+        final TextView[] resumen = new TextView[1];
+        final TextView estado = bloqueReproductor(m, posicion, null);
+        final Runnable refrescarMarcas = () -> {
+            resumen[0].setText(textoMarcas(m));
+            ponerBarra(barras[0], m.desde());
+            ponerBarra(barras[1], m.hasta());
+        };
+        for (int k = 0; k < 2; k++) {
+            final boolean esInicio = k == 0;
+            boton(esInicio ? "Marcar inicio aquí" : "Marcar fin aquí", () -> {
+                String r = marcar(m, esInicio, momentoActual(m));
+                ponerBarra(posicion[0], m.pos);
+                refrescarMarcas.run();
+                estado.setText(r);
+            });
+        }
+
+        encabezado("Marcas");
+        resumen[0] = texto(textoMarcas(m));
+        boton("Escuchar la selección", () -> escuchar(m, m.desde(), m.hasta(), true, estado,
+                () -> estado.setText("Terminó la selección.")));
+        for (int k = 0; k < 2; k++) {
+            final boolean esInicio = k == 0;
+            final String cual = esInicio ? "inicio" : "fin";
+            barras[k] = barra("Barra de la marca de " + cual, m.total,
+                    () -> esInicio ? m.desde() : m.hasta(), v -> {
+                        detenerEscucha();
+                        String r = marcar(m, esInicio, v);
+                        resumen[0].setText(textoMarcas(m));
+                        ponerBarra(barras[esInicio ? 1 : 0], esInicio ? m.hasta() : m.desde());
+                        estado.setText(r);
+                    });
+            for (int j = 0; j < 2; j++) {
+                final int signo = j == 0 ? -1 : 1;
+                boton("Mover el " + cual + " medio segundo " + (j == 0 ? "atrás" : "adelante"), () -> {
+                    detenerEscucha();
+                    long actual = esInicio ? m.desde() : m.hasta();
+                    String r = marcar(m, esInicio,
+                            Math.max(0, Math.min(m.total, actual + signo * (long) Audio.HZ / 2)));
+                    refrescarMarcas.run();
+                    estado.setText(r);
+                });
+            }
+            boton(esInicio ? "Escuchar 3 segundos desde el inicio"
+                    : "Escuchar los 3 segundos antes del fin", () -> {
+                long a = esInicio ? m.desde() : Math.max(m.desde(), m.hasta() - 3L * Audio.HZ);
+                long b = esInicio ? Math.min(m.hasta(), m.desde() + 3L * Audio.HZ) : m.hasta();
+                escuchar(m, a, b, true, estado, () -> estado.setText("Terminó la escucha."));
+            });
+            boton("Borrar la marca de " + cual, () -> {
+                detenerEscucha();
+                if (esInicio) m.ini = -1;
+                else m.fin = -1;
+                refrescarMarcas.run();
+                estado.setText("Borré la marca de " + cual + ".");
+            });
+        }
+    }
+
+    /** Reproduce lo de antes y lo de después de un tramo, como quedaría al quitarlo. */
+    private void escucharEmpalme(final File pcm, final long ini, final long fin,
+            final TextView estado) {
+        detenerVista();
+        if (tts != null) tts.stop();
+        final int id = pantallaId;
+        new Thread(() -> {
+            short[] datos = null;
+            String error = null;
+            try {
+                datos = Edicion.vistaEmpalme(pcm, ini, fin, 5);
+            } catch (Throwable e) {
+                error = textoError(e);
+            }
+            final short[] d = datos;
+            final String falla = error;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                if (falla != null) {
+                    estado.setText(falla);
+                    return;
+                }
+                reproducir(d, () -> {
+                    if (id == pantallaId) estado.setText("Terminó el empalme.");
+                });
+            });
+        }).start();
+    }
+
+    // =====================================================================
     // RECORTAR UN AUDIO POR TIEMPO
     // =====================================================================
 
@@ -7035,6 +7395,8 @@ public class MainActivity extends Activity {
     private int rcFormato = 0;
     private String rcNombreSalida = "Audio recortado";
     private final Frag rcFrag = new Frag();
+    private Marcas rcMarcas;
+    private boolean rcEscribir = false; // verdadero: escribir los tiempos en vez de marcarlos
 
     private void rcCargar(final Uri u, final String nombre, final Runnable alTerminar,
             final Runnable atras) {
@@ -7048,6 +7410,8 @@ public class MainActivity extends Activity {
             rcAplicado = false;
             rcModo = 0;
             rcFrag.nuevo(pcm, marcos);
+            rcMarcas = new Marcas(pcm, marcos);
+            rcEscribir = false;
             String base = sinExtension(nombre);
             rcNombreSalida = base.isEmpty() ? "Audio recortado" : base + " recortado";
             alTerminar.run();
@@ -7122,8 +7486,7 @@ public class MainActivity extends Activity {
         return new long[] {Math.round(desde * Audio.HZ), Math.round(hasta * Audio.HZ)};
     }
 
-    private void rcBloqueTramo(final Runnable refrescar) {
-        if (rcOrig == null) return;
+    private void rcBloqueEscrito(final Runnable refrescar, final Runnable alAplicar) {
         final TextView explica = texto(rcTextoModo());
         ciclo("Qué hacer", new String[] {"Conservar solo un tramo", "Quitar un tramo"},
                 () -> rcModo, v -> {
@@ -7184,38 +7547,73 @@ public class MainActivity extends Activity {
             if (r == null) return;
             rcFrag.textoIni = desde.getText().toString();
             rcFrag.textoFin = hasta.getText().toString();
-            final long ini = r[0];
-            final long fin = r[1];
-            final boolean quitar = rcModo == 1;
-            if (!quitar && ini <= 0 && fin >= rcOrigMarcos) {
-                estado.setText("Ese tramo es todo el audio, así que no hay nada que recortar.");
-                return;
-            }
-            if (quitar && ini <= 0 && fin >= rcOrigMarcos) {
-                estado.setText("Ese tramo es todo el audio: si lo quito no quedaría nada.");
-                return;
-            }
-            final File destino = cache("recorte_res.pcm");
-            trabajar(quitar ? "Quitando el tramo" : "Recortando el audio",
-                    "Estoy cortando el audio. Mantén la aplicación abierta.",
-                    (p, c) -> {
-                        if (quitar) Edicion.quitarTramo(rcOrig, destino, ini, fin, p, c);
-                        else Audio.recortarPcm(rcOrig, destino, ini, fin, p, c);
-                    },
-                    () -> {
-                        rcPcm = destino;
-                        rcMarcos = destino.length() / Audio.BYTES_MARCO;
-                        rcAplicado = true;
-                        refrescar.run();
-                        String m = (quitar ? "Listo. Quité el tramo de " + formatoTiempo(ini) + " a "
-                                + formatoTiempo(fin) + "." : "Listo. Conservé el tramo de "
-                                + formatoTiempo(ini) + " a " + formatoTiempo(fin) + ".")
-                                + " El audio ahora dura " + duracion(rcMarcos) + ".";
-                        aviso(m);
-                        guia(m);
-                    }, refrescar);
+            rcAplicar(r[0], r[1], rcModo == 1, estado, alAplicar);
         });
+    }
+
+    /** Corta el audio entero: conserva el tramo [ini, fin) o, con quitar, lo elimina. */
+    private void rcAplicar(final long ini, final long fin, final boolean quitar, TextView estado,
+            final Runnable alAplicar) {
+        if (ini <= 0 && fin >= rcOrigMarcos) {
+            estado.setText(quitar ? "La selección es todo el audio: si la elimino no quedaría nada."
+                    : "La selección es todo el audio. Pon primero una marca de inicio o de fin.");
+            return;
+        }
+        final File destino = cache("recorte_res.pcm");
+        trabajar(quitar ? "Quitando el tramo" : "Recortando el audio",
+                "Estoy cortando el audio. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    if (quitar) Edicion.quitarTramo(rcOrig, destino, ini, fin, p, c);
+                    else Audio.recortarPcm(rcOrig, destino, ini, fin, p, c);
+                },
+                () -> {
+                    rcPcm = destino;
+                    rcMarcos = destino.length() / Audio.BYTES_MARCO;
+                    rcAplicado = true;
+                    alAplicar.run();
+                    String m = (quitar ? "Listo. Eliminé la selección, de " : "Listo. Me quedé con la "
+                            + "selección, de ") + textoMomento(ini) + " a " + textoMomento(fin)
+                            + ". El audio ahora dura " + duracion(rcMarcos) + ".";
+                    aviso(m);
+                    guia(m);
+                }, () -> empezar(this::rcPasoTramo, this::rcManual));
+    }
+
+    private void rcBloqueTramo(final Runnable refrescar, final Runnable alAplicar) {
+        if (rcOrig == null) return;
+        if (rcEscribir) {
+            boton("Volver a marcar escuchando", () -> {
+                rcEscribir = false;
+                refrescar.run();
+            });
+            rcBloqueEscrito(refrescar, alAplicar);
+        } else {
+            final Marcas m = rcMarcas;
+            bloqueMarcas(m);
+            encabezado("Qué hacer con la selección");
+            final TextView estado = texto(rcEstado());
+            estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            boton("Escuchar cómo queda si elimino la selección", () ->
+                    escucharEmpalme(rcOrig, m.desde(), m.hasta(), estado));
+            boton("Quedarme con la selección, como audio aparte", () -> {
+                detenerEscucha();
+                rcAplicar(m.desde(), m.hasta(), false, estado, alAplicar);
+            });
+            boton("Eliminar la selección y unir lo que queda", () -> {
+                detenerEscucha();
+                rcAplicar(m.desde(), m.hasta(), true, estado, alAplicar);
+            });
+            boton("Prefiero escribir los tiempos", () -> {
+                detenerEscucha();
+                rcFrag.textoIni = m.ini < 0 ? "" : rvTiempo(m.ini * 1000 / Audio.HZ);
+                rcFrag.textoFin = m.fin < 0 ? "" : rvTiempo(m.fin * 1000 / Audio.HZ);
+                rcEscribir = true;
+                refrescar.run();
+            });
+        }
         if (rcAplicado) {
+            final TextView estado = texto("");
+            estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             boton("Escuchar el principio del resultado", () ->
                     escucharPcm(rcPcm, 0, 20, estado, "Escuchando el principio del resultado.",
                             "Terminó. El resultado dura " + duracion(rcMarcos) + "."));
@@ -7293,12 +7691,12 @@ public class MainActivity extends Activity {
     }
 
     private void rcInicio() {
-        nuevaPantalla("Recortar un audio por tiempo", this::mostrarMenu);
+        nuevaPantalla("Recortar un audio", this::mostrarMenu);
         String t = "Vamos a recortar un audio por tiempo. Puedes conservar solo un tramo, por ejemplo "
                 + "el estribillo de una canción, o quitar un tramo, por ejemplo una tos en medio de "
-                + "una grabación. Escribes dónde empieza y dónde termina, en minutos y segundos, "
-                + "con decimales si quieres más precisión. Puedes escuchar el tramo y el empalme "
-                + "antes de aplicar el corte. Te guiaré en tres pasos: el audio, el corte y guardar.";
+                + "una grabación. No hace falta saber los tiempos: escuchas el audio y marcas con "
+                + "un botón dónde empieza y dónde termina. Te guiaré en tres pasos: el audio, el "
+                + "corte y guardar.";
         texto(t);
         guia(t);
         boton("Comenzar", this::rcPasoAudio);
@@ -7318,11 +7716,11 @@ public class MainActivity extends Activity {
 
     private void rcPasoTramo() {
         nuevaPantalla("Paso 2: el corte", this::rcPasoAudio);
-        String t = "Elige si conservas un tramo o lo quitas, escribe dónde empieza y dónde termina, "
-                + "y escúchalo. Cuando suene bien, aplica el corte.";
+        String t = "Escucha, marca el inicio y el fin, y elige si te quedas con la selección o la "
+                + "eliminas.";
         texto(t);
         guia(t);
-        rcBloqueTramo(this::rcPasoTramo);
+        rcBloqueTramo(this::rcPasoTramo, this::rcPasoGuardar);
         if (rcAplicado) boton("Siguiente: guardar", this::rcPasoGuardar);
         boton("Atrás", this::rcPasoAudio);
     }
@@ -7347,7 +7745,7 @@ public class MainActivity extends Activity {
             return;
         }
         encabezado("Tramo");
-        rcBloqueTramo(this::rcManual);
+        rcBloqueTramo(this::rcManual, this::rcManual);
         encabezado("Guardar");
         rcBloqueGuardar(this::rcManual);
         boton("Volver al menú", this::mostrarMenu);
@@ -8416,6 +8814,9 @@ public class MainActivity extends Activity {
     private int rvPunto = 0; // 0 punto de corte anterior, 1 siguiente
     private int rvPaso = 1;
     private String rvNombreSalida = "Video recortado";
+    private Marcas rvMarcas;
+    private boolean rvEscribir = false;
+    private boolean rvQuitar = false; // eliminar la selección y unir lo que queda
     private static final long[] RV_PASOS = {10000, 1000, 100, 1};
 
     private void rvCargar(final Uri u, final String nombre, final Video.Info info,
@@ -8426,6 +8827,9 @@ public class MainActivity extends Activity {
             rvNombre = nombre;
             rvInfo = info;
             rvPcm = info.audio ? pcm : null;
+            rvMarcas = info.audio ? new Marcas(pcm, pcm.length() / Audio.BYTES_MARCO) : null;
+            rvEscribir = !info.audio;
+            rvQuitar = false;
             rvIniMs = 0;
             rvFinMs = (long) (info.seg * 1000);
             String base = sinExtension(nombre);
@@ -8521,7 +8925,43 @@ public class MainActivity extends Activity {
                 + "de corte del video.";
     }
 
-    private void rvBloqueTramo() {
+    private void rvBloqueTramo(final Runnable refrescar) {
+        rvCampoIni = null;
+        if (!rvEscribir) {
+            final Marcas m = rvMarcas;
+            texto("Escuchas el sonido del video y marcas dónde empieza y dónde termina la selección.");
+            bloqueMarcas(m);
+            encabezado("Punto de corte");
+            texto("La imagen no se vuelve a comprimir, así que el corte de la imagen se mueve al "
+                    + "punto de corte del video más cercano, a veces unos segundos.");
+            ciclo("Si te quedas con la selección, empieza en", new String[] {
+                "el punto de corte anterior: no se pierde nada, puede sobrar un poco al principio",
+                "el punto de corte siguiente: no sobra nada antes, puede faltar un poco al principio"},
+                    () -> rvPunto, v -> rvPunto = v);
+            final TextView estado = texto("");
+            estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            boton("Comprobar dónde empezará el corte", () -> {
+                detenerEscucha();
+                rvUsarMarcas();
+                rvConPunto(estado, r -> estado.setText(rvTextoPunto(r)));
+            });
+            boton("Escuchar cómo queda si elimino la selección", () -> {
+                detenerEscucha();
+                escucharEmpalme(rvPcm, m.desde(), m.hasta(), estado);
+            });
+            boton("Prefiero escribir los tiempos", () -> {
+                rvUsarMarcas();
+                rvEscribir = true;
+                refrescar.run();
+            });
+            return;
+        }
+        if (rvPcm != null) {
+            boton("Volver a marcar escuchando", () -> {
+                rvEscribir = false;
+                refrescar.run();
+            });
+        }
         texto("Escribe el inicio y el final como minutos y segundos, con milisegundos si quieres, por "
                 + "ejemplo 1:05,250. El final se respeta casi exacto; el inicio se mueve al punto de "
                 + "corte del video más cercano, a veces unos segundos.");
@@ -8580,16 +9020,143 @@ public class MainActivity extends Activity {
     private EditText rvCampoFin;
     private TextView rvEstado;
 
+    /** Pasa las marcas puestas al escuchar a los tiempos del recorte. */
+    private void rvUsarMarcas() {
+        long total = (long) (rvInfo.seg * 1000);
+        Marcas m = rvMarcas;
+        rvIniMs = Math.max(0, Math.min(m.desde() * 1000 / Audio.HZ, total - 100));
+        // Sin marca de fin, o marcado en el final del sonido, se toma el final del video.
+        rvFinMs = m.fin < 0 || m.fin >= m.total - Audio.HZ / 10 ? total
+                : Math.max(rvIniMs + 100, Math.min(m.fin * 1000 / Audio.HZ, total));
+    }
+
     private void rvBloqueGuardar(final Runnable volverAqui) {
         final EditText nombre = campoNombre("Nombre del video", rvNombreSalida);
-        boton("Guardar el video recortado", () -> {
-            if (rvCampoIni != null && !rvLeer(rvCampoIni, rvCampoFin, rvEstado)) {
-                aviso(rvEstado.getText().toString());
-                return;
-            }
-            rvNombreSalida = nombre.getText().toString();
-            rvExportar(volverAqui);
-        });
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        for (int k = 0; k < 2; k++) {
+            final boolean quitar = k == 1;
+            boton(quitar ? "Eliminar la selección y guardar lo que queda, unido"
+                    : "Guardar la selección como video aparte", () -> {
+                detenerEscucha();
+                if (!rvEscribir) {
+                    rvUsarMarcas();
+                } else if (rvCampoIni != null && !rvLeer(rvCampoIni, rvCampoFin, rvEstado)) {
+                    aviso(rvEstado.getText().toString());
+                    return;
+                }
+                long total = (long) (rvInfo.seg * 1000);
+                if (rvIniMs < 100 && rvFinMs >= total - 100) {
+                    String m = quitar ? "La selección es todo el video: si la elimino no quedaría "
+                            + "nada." : "La selección es todo el video. Pon primero una marca de "
+                            + "inicio o de fin.";
+                    estado.setText(m);
+                    return;
+                }
+                rvQuitar = quitar;
+                rvNombreSalida = nombre.getText().toString();
+                if (quitar) rvExportarSinTramo(volverAqui);
+                else rvExportar(volverAqui);
+            });
+        }
+    }
+
+    /** Guarda el video sin la selección: lo de antes unido con lo de después. */
+    private void rvExportarSinTramo(final Runnable volverAqui) {
+        final Uri video = rvUri;
+        final File pcm = rvPcm;
+        final int giro = rvInfo.giro;
+        final double seg = rvInfo.seg;
+        final long iniMs = rvIniMs;
+        final long finMs = rvFinMs;
+        final long totalMs = (long) (seg * 1000);
+        final boolean hayAntes = iniMs >= 100;
+        final boolean hayDespues = finMs < totalMs - 100;
+        final String nombre = nombreArchivo(rvNombreSalida, "Video recortado") + ".mp4";
+        final File antes = cache("rv_antes.mp4");
+        final File despues = cache("rv_despues.mp4");
+        final File junto = cache("rv_junto.mp4");
+        final File salida = cache("rv_salida.mp4");
+        final File entero = cache("rv_entero.pcm");
+        final File tmpPcm = cache("rv_tramo.pcm");
+        final File m4a = cache("rv_audio.m4a");
+        final Uri[] resultado = new Uri[1];
+        final long[] sigue = {0}; // dónde vuelve a empezar el video, en microsegundos
+        trabajar("Eliminando la selección",
+                "Estoy quitando el tramo y uniendo lo que queda sin volver a comprimir la imagen. "
+                        + "Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        if (hayDespues) {
+                            try {
+                                sigue[0] = VideoEdicion.puntoDeCorte(this, video, finMs * 1000, true);
+                            } catch (Exception e) {
+                                throw new Exception("Después del fin marcado el video no tiene otro "
+                                        + "punto de corte. Mueve la marca de fin un poco atrás, o "
+                                        + "bórrala para eliminar hasta el final.");
+                            }
+                        }
+                        if (hayAntes) {
+                            VideoEdicion.copiar(this, video, null, false, giro, 0, iniMs * 1000, 1.0,
+                                    antes, escalar(p, 0, 25), c);
+                        }
+                        if (hayDespues) {
+                            VideoEdicion.copiar(this, video, null, false, giro, sigue[0],
+                                    Long.MAX_VALUE, 1.0, despues, escalar(p, 25, 45), c);
+                        }
+                        File imagen = hayAntes ? antes : despues;
+                        if (hayAntes && hayDespues) {
+                            List<Unir.Clip> partes = new ArrayList<>();
+                            partes.add(Unir.leer(this, Uri.fromFile(antes), "la primera parte"));
+                            partes.add(Unir.leer(this, Uri.fromFile(despues), "la segunda parte"));
+                            Unir.unir(this, partes, junto, escalar(p, 45, 60), c);
+                            imagen = junto;
+                        }
+                        File fin = imagen;
+                        if (pcm != null) {
+                            long marcos = Math.max(1, Math.round(seg * Audio.HZ));
+                            long a = iniMs * Audio.HZ / 1000;
+                            long b = sigue[0] * Audio.HZ / 1000000;
+                            VideoEdicion.ajustarLargo(pcm, entero, marcos, c);
+                            if (hayAntes && hayDespues) {
+                                Edicion.quitarTramo(entero, tmpPcm, a, b, null, c);
+                            } else if (hayAntes) {
+                                Audio.recortarPcm(entero, tmpPcm, 0, a, null, c);
+                            } else {
+                                Audio.recortarPcm(entero, tmpPcm, b, marcos, null, c);
+                            }
+                            Audio.pcmAM4a(tmpPcm, m4a, escalar(p, 60, 80), c);
+                            double queda = tmpPcm.length() / (double) Audio.BYTES_MARCO / Audio.HZ;
+                            Video.unirConAudio(this, Uri.fromFile(imagen), m4a, giro, queda, salida,
+                                    escalar(p, 80, 92), c);
+                            fin = salida;
+                        }
+                        resultado[0] = Audio.guardar(this, fin, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        antes.delete();
+                        despues.delete();
+                        junto.delete();
+                        salida.delete();
+                        entero.delete();
+                        tmpPcm.delete();
+                        m4a.delete();
+                    }
+                },
+                () -> {
+                    String extra = " Quité la selección.";
+                    if (hayDespues) {
+                        long ms = sigue[0] / 1000;
+                        extra = " Quité desde " + rvTiempo(hayAntes ? iniMs : 0) + " hasta "
+                                + rvTiempo(ms) + ".";
+                        if (ms - finMs >= 50) {
+                            extra += " Son " + rvTiempo(ms - finMs) + " más de lo marcado, porque ahí "
+                                    + "está el siguiente punto de corte del video.";
+                        }
+                    }
+                    videoGuardado(resultado[0], nombre, extra, "Recortar otra vez el mismo video",
+                            () -> empezar(this::rvPasoTramo, this::rvManual));
+                }, volverAqui);
     }
 
     private void rvExportar(final Runnable volverAqui) {
@@ -8642,9 +9209,10 @@ public class MainActivity extends Activity {
     }
 
     private void rvInicio() {
-        nuevaPantalla("Recortar un video por tiempo", this::mostrarMenu);
-        String t = "Vamos a quedarnos con un tramo de un video. Te guiaré en tres pasos: el video, el "
-                + "tramo y guardar. No se vuelve a comprimir la imagen, así que es rápido y no pierde "
+        nuevaPantalla("Recortar un video", this::mostrarMenu);
+        String t = "Vamos a recortar un video. Escuchas su sonido y marcas con un botón dónde empieza "
+                + "y dónde termina la selección; después te quedas con ella o la eliminas. Te guiaré "
+                + "en tres pasos: el video, el tramo y guardar. No se vuelve a comprimir la imagen, así que es rápido y no pierde "
                 + "calidad, pero el inicio puede moverse un poco hasta el punto de corte del video.";
         texto(t);
         guia(t);
@@ -8662,10 +9230,16 @@ public class MainActivity extends Activity {
 
     private void rvPasoTramo() {
         nuevaPantalla("Paso 2: el tramo del video", this::rvPasoVideo);
-        guia("Elige dónde empieza y dónde termina el tramo que quieres conservar.");
-        rvBloqueTramo();
+        guia("Escucha y marca dónde empieza y dónde termina la selección.");
+        rvBloqueTramo(this::rvPasoTramo);
         boton("Siguiente: guardar", () -> {
-            if (rvLeer(rvCampoIni, rvCampoFin, rvEstado)) rvPasoGuardar();
+            detenerEscucha();
+            if (!rvEscribir) {
+                rvUsarMarcas();
+                rvPasoGuardar();
+            } else if (rvLeer(rvCampoIni, rvCampoFin, rvEstado)) {
+                rvPasoGuardar();
+            }
         });
         boton("Atrás", this::rvPasoVideo);
     }
@@ -8685,7 +9259,7 @@ public class MainActivity extends Activity {
         rvBloqueVideo(this::rvManual);
         if (rvUri != null) {
             encabezado("Tramo");
-            rvBloqueTramo();
+            rvBloqueTramo(this::rvManual);
             encabezado("Guardar");
             rvBloqueGuardar(this::rvManual);
         }
@@ -9078,7 +9652,7 @@ public class MainActivity extends Activity {
 
     private void evPasoColocar() {
         nuevaPantalla("Paso 3: colocar los efectos en el video", this::evPasoBiblioteca);
-        guia("Coloca cada efecto en el momento exacto del video. Puedes escuchar cómo queda.");
+        guia("Coloca cada efecto escuchando: pausas donde lo quieres y lo pones ahí.");
         efBloqueColocar(this::evPasoColocar);
         if (!efColocados.isEmpty()) boton("Siguiente: guardar", this::evPasoGuardar);
         boton("Atrás", this::evPasoBiblioteca);
