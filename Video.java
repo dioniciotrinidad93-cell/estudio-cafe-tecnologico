@@ -844,7 +844,7 @@ final class Video {
     }
 
     /** Pasa un cuadro ARGB a planos YUV 4:2:0 (BT.709, rango limitado). */
-    private static void aYuv(Bitmap b, int w, int h, int[] px, byte[] y, byte[] u, byte[] v) {
+    static void aYuv(Bitmap b, int w, int h, int[] px, byte[] y, byte[] u, byte[] v) {
         b.getPixels(px, 0, w, 0, 0, w, h);
         for (int j = 0; j < h; j++) {
             int fila = j * w;
@@ -876,7 +876,7 @@ final class Video {
         }
     }
 
-    private static void copiarPlano(Image.Plane pl, byte[] src, int w, int h) {
+    static void copiarPlano(Image.Plane pl, byte[] src, int w, int h) {
         ByteBuffer b = pl.getBuffer();
         int rs = pl.getRowStride();
         int ps = pl.getPixelStride();
@@ -897,7 +897,7 @@ final class Video {
         }
     }
 
-    private static boolean drenar(MediaCodec enc, MediaMuxer mx, int[] est,
+    static boolean drenar(MediaCodec enc, MediaMuxer mx, int[] est,
             MediaCodec.BufferInfo bi, long esperaUs) {
         while (true) {
             int o = enc.dequeueOutputBuffer(bi, esperaUs);
@@ -1361,9 +1361,48 @@ final class Video {
             }
         }
         long us = durVideoUs > 0 ? durVideoUs : (durMs > 0 ? durMs * 1000 : durAudioUs);
+        // Último recurso: hay videos que no dicen cuánto duran; se recorren sus muestras.
+        if (us <= 0) us = durarRecorriendo(c, u);
         r.seg = us / 1000000.0;
         if (r.seg <= 0) throw new Exception("No pude saber cuánto dura este video.");
         return r;
+    }
+
+    /**
+     * Recorre las muestras de cada pista y devuelve, en microsegundos, cuánto abarca la más larga.
+     * Devuelve 0 si no se puede saber.
+     */
+    private static long durarRecorriendo(Context c, Uri u) {
+        long mayor = 0;
+        for (String prefijo : new String[] {"video/", "audio/"}) {
+            MediaExtractor e = new MediaExtractor();
+            try {
+                e.setDataSource(c, u, null);
+                int p = pistaDe(e, prefijo);
+                if (p < 0) continue;
+                e.selectTrack(p);
+                long primero = -1;
+                long ultimo = -1;
+                for (int k = 0; k < 2000000; k++) {
+                    long t = e.getSampleTime();
+                    if (t < 0) break;
+                    if (primero < 0 || t < primero) primero = t;
+                    if (t > ultimo) ultimo = t;
+                    if (!e.advance()) break;
+                }
+                if (primero >= 0) mayor = Math.max(mayor, ultimo - primero);
+            } catch (Exception ignorada) {
+                // se prueba con la otra pista
+            } finally {
+                try {
+                    e.release();
+                } catch (Exception ignorada) {
+                    // nada
+                }
+            }
+            if (mayor > 0) break;
+        }
+        return mayor;
     }
 
     /**

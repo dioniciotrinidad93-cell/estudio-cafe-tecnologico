@@ -118,6 +118,28 @@ final class Edicion {
         if (prog != null) prog.porcentaje(100);
     }
 
+    // ---------- Insertar una pausa (versión 1.5) ----------
+
+    /** Copia el audio con un silencio de la cantidad de marcos pedida metido en el marco momento. */
+    static void insertarSilencio(File entrada, File salida, long momento, long marcos,
+            Audio.Progreso prog, Audio.Cancelado can) throws Exception {
+        long total = entrada.length() / B;
+        long m = Math.max(0, Math.min(momento, total));
+        if (total <= 0) throw new Exception("No hay audio donde poner la pausa.");
+        Avance av = new Avance(prog, total + marcos);
+        salida.delete();
+        try (OutputStream os = new BufferedOutputStream(new FileOutputStream(salida), 1 << 16)) {
+            long hecho = copiar(entrada, 0, m, os, av, 0, can);
+            escribirSilencio(os, marcos);
+            hecho += marcos * B;
+            copiar(entrada, m, total, os, av, hecho, can);
+        } catch (Exception e) {
+            salida.delete();
+            throw e;
+        }
+        if (prog != null) prog.porcentaje(100);
+    }
+
     // ---------- Quitar un tramo ----------
 
     /** Copia el audio sin el tramo [desde, hasta): queda lo de antes seguido de lo de después. */
