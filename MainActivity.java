@@ -104,7 +104,9 @@ import java.util.function.LongSupplier;
  * velocidad, ponerle efectos de sonido propios y elegir audios de la lista de audios del teléfono. Desde la versión 1.4 los recortes de audio y
  * video y los efectos de sonido se pueden marcar con un botón mientras se escucha. Desde la versión
  * 1.5 se pueden insertar pausas en un audio escuchando y poner una foto en un tramo de un video
- * conservando el sonido (sugerencia de Carlos, de Colombia). El botón Más opciones, arriba a la derecha, trae Salir.
+ * conservando el sonido (sugerencia de Carlos, de Colombia). Desde la versión 1.6 se puede subir el
+ * volumen de un audio o de un video, con limitador y vista previa (sugerencia de Ángel Castillo).
+ * El botón Más opciones, arriba a la derecha, trae Salir.
  */
 public class MainActivity extends Activity {
 
@@ -1061,6 +1063,7 @@ public class MainActivity extends Activity {
                 && (pedido <= PEDIDO_FOTOS
                 || pedido == PEDIDO_CARPETA
                 || pedido == PEDIDO_PAUSAS
+                || pedido == PEDIDO_AMPLIFICAR
                 || (pedido >= PEDIDO_RECORTE && pedido <= PEDIDO_VELOCIDAD))) {
             aviso("La aplicación se reinició mientras elegías el archivo. Vuelve a elegirlo, por favor.");
             return;
@@ -1307,6 +1310,7 @@ public class MainActivity extends Activity {
         boton("Recortar un video", () -> entrar(this::rvInicio, this::rvManual));
         boton("Poner una foto en un tramo de un video", () -> entrar(this::fvInicio, this::fvManual));
         boton("Cambiar la velocidad de un video", () -> entrar(this::svInicio, this::svManual));
+        boton("Subir el volumen de un video", () -> entrar(this::voInicio, this::voManual));
         boton("Agregar efectos de sonido a un video", () -> entrar(this::evInicio, this::evManual));
         boton("Lista de audios del teléfono", this::menuListaAudios);
         boton("Agregar efectos de sonido propios a un audio (Mis efectos)", () ->
@@ -1319,6 +1323,8 @@ public class MainActivity extends Activity {
         boton("Insertar pausas en un audio", () -> entrar(this::ipInicio, this::ipManual));
         boton("Unir audios en uno solo", () -> entrar(this::uaInicio, this::uaManual));
         boton("Cambiar la velocidad de un audio", () -> entrar(this::vvInicio, this::vvManual));
+        boton("Subir el volumen de un audio (amplificador)", () ->
+                entrar(this::amInicio, this::amManual));
         boton("Transcribir un audio a texto", () -> entrar(this::trInicio, this::trManual));
         boton("Proyectos de video guardados", this::mostrarProyectos);
         boton("Comando de voz: abrir archivos y más", this::mostrarComandos);
@@ -1655,6 +1661,8 @@ public class MainActivity extends Activity {
                     () -> empezar(this::fvPasoTramo, this::fvManual), this::mostrarMenu));
             boton("Cambiar la velocidad de este video", () -> svCargar(u, nombre, info,
                     () -> empezar(this::svPasoVelocidad, this::svManual), this::mostrarMenu));
+            boton("Subirle el volumen a este video", () -> voCargar(u, nombre, info,
+                    () -> empezar(this::voPasoVolumen, this::voManual), this::mostrarMenu));
             boton("Agregarle efectos de sonido a este video", () -> evCargar(u, nombre, info,
                     () -> empezar(this::evPasoBiblioteca, this::evManual), this::mostrarMenu));
             boton("Convertir este video en audio", () -> {
@@ -1681,6 +1689,9 @@ public class MainActivity extends Activity {
                         this::mostrarMenu));
         boton("Cambiarle la velocidad", () ->
                 vvCargar(u, nombre, () -> empezar(this::vvPasoVelocidad, this::vvManual),
+                        this::mostrarMenu));
+        boton("Subirle el volumen", () ->
+                amCargar(u, nombre, () -> empezar(this::amPasoVolumen, this::amManual),
                         this::mostrarMenu));
         boton("Unirlo con otros audios", () ->
                 uaAgregar(Collections.singletonList(u),
@@ -5142,7 +5153,11 @@ public class MainActivity extends Activity {
         "Efectos en un video: pone tus efectos de sonido en momentos exactos de un video.",
         "Lista de audios: muestra los audios del teléfono, todos o por carpetas.",
         "Insertar pausas: pone silencios en un audio, en los momentos que marques escuchando.",
-        "Foto en un video: pone una foto del teléfono en un tramo de un video, conservando el sonido."
+        "Foto en un video: pone una foto del teléfono en un tramo de un video, conservando el sonido.",
+        "Subir el volumen de un audio: lo amplifica con un limitador para que no se distorsione, y "
+                + "escuchas antes de guardar una copia.",
+        "Subir el volumen de un video: amplifica su sonido sin volver a comprimir la imagen y guarda "
+                + "una copia."
     };
 
     /** Palabras que activan cada comando, sin acentos ni mayúsculas. El primero que coincide gana. */
@@ -5186,9 +5201,10 @@ public class MainActivity extends Activity {
     private void mostrarComandos() {
         nuevaPantalla("Comando de voz", this::mostrarMenu);
         String t = "Di o escribe lo que quieres hacer. Por ejemplo: abrir archivos, grabar, mezclar, "
-                + "recortar un audio, unir audios, cambiar la velocidad, crear un video, transcribir "
-                + "o describir una imagen. Con abrir archivos se abre el administrador de archivos "
-                + "del teléfono para que elijas un audio o un video, y después eliges qué hacer con "
+                + "recortar un audio, unir audios, cambiar la velocidad, subir el volumen, crear un "
+                + "video, transcribir o describir una imagen. Con abrir archivos se abre el "
+                + "administrador de archivos del teléfono para que elijas un audio o un video, y "
+                + "después eliges qué hacer con "
                 + "él. Si no uso las palabras exactas, con tu clave de Gemini puedo interpretar lo "
                 + "que dices.";
         texto(t);
@@ -5304,6 +5320,12 @@ public class MainActivity extends Activity {
                 break;
             case 29:
                 entrar(this::fvInicio, this::fvManual);
+                break;
+            case 30:
+                entrar(this::amInicio, this::amManual);
+                break;
+            case 31:
+                entrar(this::voInicio, this::voManual);
                 break;
             default:
                 pedirSalir();
@@ -8412,6 +8434,12 @@ public class MainActivity extends Activity {
                 if (n.contains(k)) return video ? 25 : 23;
             }
         }
+        if (!n.contains("asistente") && !n.contains("mezcl") && !n.contains("musica de fondo")
+                && !n.contains("efecto")
+                && (n.contains("amplific") || n.contains("volumen") || n.contains("mas fuerte")
+                || n.contains("subir el sonido") || n.contains("subirle el sonido"))) {
+            return video ? 31 : 30;
+        }
         if (video && n.contains("efecto") && !n.contains("voz")) return 26;
         for (int i = 0; i < CV_CLAVES.length; i++) {
             for (String k : CV_CLAVES[i]) {
@@ -10294,6 +10322,562 @@ public class MainActivity extends Activity {
             fvBloqueAjuste();
             encabezado("Guardar");
             fvBloqueGuardar(this::fvManual);
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // AMPLIFICADOR DE VOLUMEN DE UN AUDIO Y DE UN VIDEO (versión 1.6, sugerencia de Ángel Castillo)
+    // =====================================================================
+
+    private static final int PEDIDO_AMPLIFICAR = 19;
+    private static final double[] AM_PRESETS_DB = {3, 6, 10, 15};
+    private static final String[] AM_PRESETS_TXT = {"un poco más fuerte", "más fuerte, el doble",
+        "mucho más fuerte", "muchísimo más fuerte"};
+
+    /** Lo que se eligió para cambiar el volumen. El audio y el video usan cada uno el suyo. */
+    private static final class AmAjuste {
+        double ganancia = Volumen.deDb(6);
+        boolean limitador = true;
+        String desde = "";
+        Volumen.Medida medida;
+        EditText campo;
+        TextView estado;
+    }
+
+    private final AmAjuste amA = new AmAjuste(); // el del audio
+    private final AmAjuste amV = new AmAjuste(); // el del video
+
+    /** Un nivel en decibelios dicho con palabras, para que el lector de pantalla lo lea bien. */
+    private static String amNivel(double db) {
+        return (db < -0.05 ? "menos " : "") + Volumen.num(Math.abs(db), 1);
+    }
+
+    private static String amNiveles(Volumen.Medida m, String que) {
+        if (m == null) return "";
+        if (!m.hayAudio) return "No encontré sonido en este " + que + ": está en silencio.";
+        String t = "Lo más fuerte de este " + que + " llega a " + amNivel(m.picoDb)
+                + " decibelios; el máximo posible es 0.";
+        if (m.hayNivel) {
+            t += " Lo que suena normalmente ronda " + amNivel(m.nivelDb) + " decibelios.";
+        }
+        return t;
+    }
+
+    private static String amTextoCampo(double ganancia) {
+        return Volumen.num(Volumen.aDb(ganancia), 1) + " dB";
+    }
+
+    private static String amResumen(AmAjuste e) {
+        double db = Volumen.aDb(e.ganancia);
+        StringBuilder t = new StringBuilder("Cambio: " + Volumen.describir(e.ganancia) + ".");
+        Volumen.Medida m = e.medida;
+        if (m != null && m.hayAudio) {
+            double nuevo = m.picoDb + db;
+            if (e.limitador) {
+                if (nuevo > -1.0) {
+                    t.append(" Sus partes más fuertes pasarían del máximo, así que el limitador las "
+                            + "frenará para que no se distorsionen.");
+                } else {
+                    t.append(" Ninguna parte llegaría al máximo, así que el limitador no tendrá que "
+                            + "frenar nada.");
+                }
+            } else if (nuevo > 0.0) {
+                t.append(" Atención: sin el limitador, las partes más fuertes se recortarán y se "
+                        + "oirán distorsionadas. Conviene activarlo.");
+            } else {
+                t.append(" Ninguna parte pasaría del máximo, así que no se distorsionará.");
+            }
+        }
+        if (db > 12.0) t.append(" Con tanta subida también sube mucho el ruido de fondo.");
+        return t.toString();
+    }
+
+    /** Lo que dice el aviso final sobre lo que hizo el limitador, o sobre lo que se recortó. */
+    private static String amInforme(Volumen.Estadistica s, boolean limitador) {
+        if (s == null) return "";
+        if (limitador) {
+            if (s.marcosFrenados == 0) return " El limitador no tuvo que frenar nada.";
+            return " El limitador frenó las partes más fuertes, hasta " + Volumen.num(s.bajadaMaxDb, 1)
+                    + " decibelios, en " + Volumen.num(s.porcentajeFrenado(), 1)
+                    + " por ciento del sonido.";
+        }
+        if (s.recortadas == 0) return " No se recortó nada.";
+        return " Atención: se recortaron " + s.recortadas + " muestras del sonido y pueden oírse "
+                + "distorsionadas. Prueba con el limitador activado o con menos subida.";
+    }
+
+    /** Lee lo escrito en el cuadro y lo deja en el ajuste. Devuelve false si no se entiende. */
+    private boolean amLeer(AmAjuste e) {
+        if (e.campo == null || e.estado == null) return true;
+        double f = Volumen.leerGanancia(e.campo.getText().toString());
+        if (f < 0) {
+            e.estado.setText("No entendí cuánto cambiar. Escribe, por ejemplo, 2 para el doble, "
+                    + "150% o 6 dB.");
+            return false;
+        }
+        double db = Volumen.aDb(f);
+        if (db < Volumen.DB_MIN - 0.01 || db > Volumen.DB_MAX + 0.01) {
+            e.estado.setText("El cambio tiene que estar entre menos 20 y más 30 decibelios. Escribiste "
+                    + Volumen.describir(f) + ".");
+            return false;
+        }
+        e.ganancia = Math.max(Volumen.GAN_MIN, Math.min(Volumen.GAN_MAX, f));
+        e.estado.setText(amResumen(e));
+        return true;
+    }
+
+    /** Cuánto subir el volumen y si se usa el limitador. Sirve para el audio y para el video. */
+    private void amBloqueCambio(final AmAjuste e, final String que) {
+        texto(amNiveles(e.medida, que));
+        texto("Escribe cuánto quieres cambiar el volumen: 2 es el doble, 150% es una vez y media, "
+                + "6 dB es seis decibelios más. Con un menos delante baja el volumen. Va de menos 20 "
+                + "a más 30 decibelios.");
+        final EditText campo = campoNombre("Cuánto cambiar (por ejemplo 2, 150% o 6 dB)",
+                amTextoCampo(e.ganancia));
+        final TextView estado = texto(amResumen(e));
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        e.campo = campo;
+        e.estado = estado;
+        for (int k = 0; k < AM_PRESETS_DB.length; k++) {
+            final double db = AM_PRESETS_DB[k];
+            boton("Poner " + AM_PRESETS_TXT[k] + ": más " + Volumen.num(db, 0) + " decibelios", () -> {
+                e.ganancia = Volumen.deDb(db);
+                campo.setText(amTextoCampo(e.ganancia));
+                estado.setText(amResumen(e));
+            });
+        }
+        if (e.medida != null && e.medida.hayNivel) {
+            boton("Subir automáticamente a un volumen cómodo", () -> {
+                double auto = Volumen.subidaAutomaticaDb(e.medida);
+                if (auto < 0.5) {
+                    estado.setText("Este " + que + " ya suena fuerte, así que no hace falta subirlo "
+                            + "más. Si quieres, escribe un cambio a mano.");
+                    return;
+                }
+                e.ganancia = Volumen.deDb(auto);
+                campo.setText(amTextoCampo(e.ganancia));
+                estado.setText("Subida automática. " + amResumen(e));
+            });
+        }
+        boton("Usar el cambio escrito", () -> amLeer(e));
+        ciclo("Limitador", new String[] {
+            "Activado: frena las partes más fuertes para que no se distorsionen. Recomendado",
+            "Desactivado: lo que pase del máximo se recorta y puede sonar distorsionado"},
+                () -> e.limitador ? 0 : 1, v -> {
+                    e.limitador = v == 0;
+                    estado.setText(amResumen(e));
+                });
+    }
+
+    /** Escuchar unos segundos con el nuevo volumen, o los mismos segundos originales. */
+    private void amBloqueVista(final AmAjuste e, final File pcm) {
+        final long marcos = pcm.length() / Audio.BYTES_MARCO;
+        texto("Antes de guardar, escucha 20 segundos con el nuevo volumen. Baja el volumen de tu "
+                + "teléfono o de tus audífonos antes de escuchar: lo amplificado puede sonar mucho más "
+                + "fuerte de lo que esperas. Puedes elegir desde qué minuto escuchar.");
+        final EditText desde = campoNombre("Escuchar desde (minutos:segundos, vacío para el "
+                + "principio)", e.desde);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar 20 segundos con el nuevo volumen", () -> {
+            if (!amLeer(e)) {
+                estado.setText(e.estado.getText());
+                return;
+            }
+            e.desde = desde.getText().toString();
+            amEscuchar(e, pcm, marcos, estado, true);
+        });
+        boton("Escuchar esos 20 segundos originales", () -> {
+            e.desde = desde.getText().toString();
+            amEscuchar(e, pcm, marcos, estado, false);
+        });
+    }
+
+    private void amEscuchar(final AmAjuste e, final File pcm, final long marcos,
+            final TextView estado, final boolean conCambio) {
+        double seg = e.desde.trim().isEmpty() ? 0 : leerTiempo(e.desde);
+        if (seg < 0) {
+            estado.setText("No entendí el tiempo " + e.desde.trim() + ". Escríbelo como minutos y "
+                    + "segundos, por ejemplo 1:05.");
+            return;
+        }
+        final long desdeMarco = Math.round(seg * Audio.HZ);
+        if (desdeMarco >= marcos) {
+            estado.setText("Dura " + duracion(marcos) + ", así que no puedo escuchar desde "
+                    + e.desde.trim() + ".");
+            return;
+        }
+        detenerVista();
+        if (tts != null) tts.stop();
+        final int id = pantallaId;
+        final double g = e.ganancia;
+        final boolean lim = e.limitador;
+        estado.setText("Preparando la vista previa.");
+        new Thread(() -> {
+            short[] datos = null;
+            String error = null;
+            try {
+                datos = conCambio ? Volumen.vistaPrevia(pcm, g, lim, desdeMarco, 20)
+                        : Audio.tramo(pcm, desdeMarco, 20);
+            } catch (Throwable ex) {
+                error = textoError(ex);
+            }
+            final short[] d = datos;
+            final String falla = error;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                if (falla != null) {
+                    estado.setText(falla);
+                    return;
+                }
+                estado.setText(conCambio ? "Escuchando con el nuevo volumen." : "Escuchando el original.");
+                reproducir(d, () -> {
+                    if (id != pantallaId) return;
+                    estado.setText("Terminó la vista previa.");
+                    guia("Terminó la vista previa. Dime cómo se oyó.");
+                });
+            });
+        }).start();
+    }
+
+    // ---------- Amplificar un audio ----------
+
+    private String amNombre;
+    private File amPcm;
+    private long amMarcos;
+    private int amFormato = 0;
+    private String amNombreSalida = "Audio con otro volumen";
+
+    private void amCargar(final Uri u, final String nombre, final Runnable alTerminar,
+            final Runnable atras) {
+        final File pcm = cache("volumen.pcm");
+        prepararAudio(u, nombre, pcm, marcos -> {
+            final Volumen.Medida[] med = new Volumen.Medida[1];
+            trabajar("Midiendo el volumen",
+                    "Estoy midiendo qué tan fuerte suena " + nombre + ". Mantén la aplicación abierta.",
+                    (p, c) -> med[0] = Volumen.medir(pcm, p, c),
+                    () -> {
+                        amNombre = nombre;
+                        amPcm = pcm;
+                        amMarcos = marcos;
+                        amA.medida = med[0];
+                        amA.desde = "";
+                        String base = sinExtension(nombre);
+                        amNombreSalida = base.isEmpty() ? "Audio con otro volumen"
+                                : base + " con otro volumen";
+                        alTerminar.run();
+                    }, atras);
+        }, atras);
+    }
+
+    private void amBloqueAudio(final Runnable refrescar) {
+        boolean hay = amPcm != null;
+        texto(hay ? "Audio: " + amNombre + ". Dura " + duracion(amMarcos) + "."
+                : "Todavía no elegiste el audio.");
+        boton(hay ? "Cambiar el audio" : "Elegir el audio", () ->
+                elegirArchivo(PEDIDO_AMPLIFICAR, "audio/*", false, uris ->
+                        amCargar(uris.get(0), nombreDe(uris.get(0)), refrescar, refrescar)));
+    }
+
+    private void amBloqueGuardar(final Runnable volverAqui) {
+        texto(amResumen(amA));
+        texto("Se guarda una copia nueva, con otro nombre: tu audio original no se cambia.");
+        final EditText nombre = campoNombre("Nombre del archivo", amNombreSalida);
+        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
+                "WAV, sin compresión: pesa mucho"}, () -> amFormato, v -> amFormato = v);
+        boton("Guardar una copia con el nuevo volumen", () -> {
+            if (!amLeer(amA)) {
+                aviso(amA.estado.getText().toString());
+                return;
+            }
+            if (amA.medida != null && !amA.medida.hayAudio) {
+                aviso("Este audio está en silencio: no hay nada que subir de volumen.");
+                return;
+            }
+            if (Math.abs(Volumen.aDb(amA.ganancia)) < 0.05) {
+                aviso("Con ese cambio el volumen queda igual. Elige otro.");
+                return;
+            }
+            amNombreSalida = nombre.getText().toString();
+            amExportar(volverAqui);
+        });
+    }
+
+    private void amExportar(final Runnable volverAqui) {
+        final boolean wav = amFormato == 1;
+        final String nombre = nombreArchivo(amNombreSalida, "Audio con otro volumen")
+                + (wav ? ".wav" : ".m4a");
+        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+        final File pcm = amPcm;
+        final double g = amA.ganancia;
+        final boolean lim = amA.limitador;
+        final File tmpPcm = cache("vol_salida.pcm");
+        final File tmp = cache(wav ? "vol_salida.wav" : "vol_salida.m4a");
+        final Uri[] resultado = new Uri[1];
+        final Volumen.Estadistica[] est = new Volumen.Estadistica[1];
+        trabajar("Cambiando el volumen",
+                "Estoy cambiando el volumen de tu audio y guardando una copia. Puede tardar un poco "
+                        + "si es largo. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmpPcm.delete();
+                        tmp.delete();
+                        est[0] = Volumen.aArchivo(pcm, tmpPcm, g, lim, escalar(p, 0, 70), c);
+                        if (wav) Audio.pcmAWav(tmpPcm, tmp, escalar(p, 70, 95), c);
+                        else Audio.pcmAM4a(tmpPcm, tmp, escalar(p, 70, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                    } finally {
+                        tmpPcm.delete();
+                        tmp.delete();
+                    }
+                },
+                () -> amResultado(resultado[0], nombre, mime, amInforme(est[0], lim)), volverAqui);
+    }
+
+    private void amResultado(final Uri uri, String nombre, final String mime, String informe) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        ultimaMezclaUri = uri;
+        ultimaMezclaNombre = guardado;
+        nuevaPantalla("Audio guardado", this::mostrarMenu);
+        String t = "Tu audio se guardó como una copia nueva en la carpeta Música, dentro de la carpeta "
+                + Audio.CARPETA + ", con el nombre " + guardado + "." + informe;
+        texto(t);
+        guia("Listo. " + t);
+        boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
+        boton("Compartir el audio", () -> compartir(uri, mime));
+        boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
+        boton("Probar otro volumen con el mismo audio", () ->
+                empezar(this::amPasoVolumen, this::amManual));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void amInicio() {
+        nuevaPantalla("Subir el volumen de un audio", this::mostrarMenu);
+        String t = "Vamos a subir el volumen de un audio, por ejemplo una grabación que se oye muy "
+                + "bajito. Tú eliges cuánto. Con el limitador activado, las partes más fuertes se "
+                + "frenan para que no se distorsionen. Antes de guardar escuchas unos segundos, y "
+                + "siempre se guarda una copia nueva: tu audio original no se cambia. Te guiaré en "
+                + "tres pasos: el audio, el volumen con una vista previa, y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::amPasoAudio);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void amPasoAudio() {
+        nuevaPantalla("Paso 1: el audio", this::amInicio);
+        String t = "Elige el audio al que quieres subirle el volumen. Puede ser MP3, M4A, WAV u otros "
+                + "formatos, o el sonido de un video.";
+        texto(t);
+        guia(t);
+        amBloqueAudio(this::amPasoAudio);
+        if (amPcm != null) boton("Siguiente: elegir el volumen", this::amPasoVolumen);
+        boton("Atrás", this::amInicio);
+    }
+
+    private void amPasoVolumen() {
+        nuevaPantalla("Paso 2: el volumen", this::amPasoAudio);
+        String t = "Elige cuánto subir el volumen y escucha unos segundos para comprobar cómo suena. "
+                + "Puedes cambiarlo las veces que quieras.";
+        texto(t);
+        guia(t);
+        amBloqueCambio(amA, "audio");
+        amBloqueVista(amA, amPcm);
+        boton("Se oye bien, continuar", () -> {
+            if (amLeer(amA)) amPasoGuardar();
+        });
+        boton("Atrás", this::amPasoAudio);
+    }
+
+    private void amPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar", this::amPasoVolumen);
+        String t = "Último paso. Elige el nombre y el formato, y guarda una copia con el nuevo volumen.";
+        texto(t);
+        guia(t);
+        amA.campo = null;
+        amA.estado = null;
+        amBloqueGuardar(this::amPasoGuardar);
+        boton("Atrás", this::amPasoVolumen);
+    }
+
+    private void amManual() {
+        nuevaPantalla("Subir el volumen de un audio, modo manual", this::mostrarMenu);
+        texto("En modo manual tienes todas las opciones en esta pantalla, sin pasos guiados.");
+        encabezado("Audio");
+        amBloqueAudio(this::amManual);
+        if (amPcm == null) {
+            texto("Cuando elijas el audio, aparecerán los demás ajustes.");
+            boton("Volver al menú", this::mostrarMenu);
+            return;
+        }
+        encabezado("Volumen");
+        amBloqueCambio(amA, "audio");
+        encabezado("Vista previa");
+        amBloqueVista(amA, amPcm);
+        encabezado("Guardar");
+        amBloqueGuardar(this::amManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // ---------- Amplificar un video, sin volver a comprimir la imagen ----------
+
+    private Uri voUri;
+    private String voNombre;
+    private Video.Info voInfo;
+    private File voPcm;
+    private String voNombreSalida = "Video con otro volumen";
+
+    private void voCargar(final Uri u, final String nombre, final Video.Info info,
+            final Runnable alTerminar, final Runnable atras) {
+        if (!info.audio) {
+            aviso("Este video no tiene sonido, así que no hay nada que subir de volumen.");
+            atras.run();
+            return;
+        }
+        final File pcm = cache("volumen_video.pcm");
+        leerSonido(u, info, pcm, () -> {
+            final Volumen.Medida[] med = new Volumen.Medida[1];
+            trabajar("Midiendo el volumen",
+                    "Estoy midiendo qué tan fuerte suena el video. Mantén la aplicación abierta.",
+                    (p, c) -> med[0] = Volumen.medir(pcm, p, c),
+                    () -> {
+                        voUri = u;
+                        voNombre = nombre;
+                        voInfo = info;
+                        voPcm = pcm;
+                        amV.medida = med[0];
+                        amV.desde = "";
+                        String base = sinExtension(nombre);
+                        voNombreSalida = base.isEmpty() ? "Video con otro volumen"
+                                : base + " con otro volumen";
+                        alTerminar.run();
+                    }, atras);
+        }, atras);
+    }
+
+    private void voBloqueVideo(final Runnable refrescar) {
+        texto(voUri == null ? "Todavía no elegiste el video." : textoVideo(voNombre, voInfo));
+        boton(voUri == null ? "Elegir el video" : "Cambiar el video", () ->
+                elegirVideo((u, i) -> voCargar(u, nombreDe(u), i, refrescar, refrescar), refrescar));
+    }
+
+    private void voBloqueGuardar(final Runnable volverAqui) {
+        texto(amResumen(amV));
+        texto("Se guarda una copia nueva del video: el original no se cambia. La imagen no se vuelve "
+                + "a comprimir, así que conserva su calidad, y solo se cambia el sonido.");
+        final EditText nombre = campoNombre("Nombre del video", voNombreSalida);
+        boton("Guardar una copia del video con el nuevo volumen", () -> {
+            if (!amLeer(amV)) {
+                aviso(amV.estado.getText().toString());
+                return;
+            }
+            if (amV.medida != null && !amV.medida.hayAudio) {
+                aviso("El sonido de este video está en silencio: no hay nada que subir de volumen.");
+                return;
+            }
+            if (Math.abs(Volumen.aDb(amV.ganancia)) < 0.05) {
+                aviso("Con ese cambio el volumen queda igual. Elige otro.");
+                return;
+            }
+            voNombreSalida = nombre.getText().toString();
+            voExportar(volverAqui);
+        });
+    }
+
+    private void voExportar(final Runnable volverAqui) {
+        final Uri video = voUri;
+        final File pcm = voPcm;
+        final int giro = voInfo.giro;
+        final double g = amV.ganancia;
+        final boolean lim = amV.limitador;
+        final String nombre = nombreArchivo(voNombreSalida, "Video con otro volumen") + ".mp4";
+        final File tmp = cache("vo_salida.mp4");
+        final File tmpPcm = cache("vo_audio.pcm");
+        final File m4a = cache("vo_audio.m4a");
+        final Uri[] resultado = new Uri[1];
+        final Volumen.Estadistica[] est = new Volumen.Estadistica[1];
+        trabajar("Cambiando el volumen del video",
+                "Estoy cambiando el volumen y guardando una copia del video. La imagen no se vuelve a "
+                        + "comprimir. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmpPcm.delete();
+                        m4a.delete();
+                        tmp.delete();
+                        est[0] = Volumen.aArchivo(pcm, tmpPcm, g, lim, escalar(p, 0, 40), c);
+                        Audio.pcmAM4a(tmpPcm, m4a, escalar(p, 40, 60), c);
+                        tmpPcm.delete();
+                        VideoEdicion.copiar(this, video, m4a, false, giro, 0, Long.MAX_VALUE, 1.0,
+                                tmp, escalar(p, 60, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        tmp.delete();
+                        tmpPcm.delete();
+                        m4a.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre,
+                        " La imagen no se volvió a comprimir, así que conserva su calidad."
+                                + amInforme(est[0], lim),
+                        "Probar otro volumen con el mismo video",
+                        () -> empezar(this::voPasoVolumen, this::voManual)),
+                volverAqui);
+    }
+
+    private void voInicio() {
+        nuevaPantalla("Subir el volumen de un video", this::mostrarMenu);
+        String t = "Vamos a subir el volumen de un video, por ejemplo uno que se oye muy bajito. Tú "
+                + "eliges cuánto. Con el limitador activado, las partes más fuertes se frenan para "
+                + "que no se distorsionen. La imagen no se vuelve a comprimir, y se guarda una copia "
+                + "nueva: tu video original no se cambia. Te guiaré en tres pasos: el video, el "
+                + "volumen con una vista previa, y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::voPasoVideo);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void voPasoVideo() {
+        nuevaPantalla("Paso 1: el video para el volumen", this::voInicio);
+        guia("Elige el video al que quieres subirle el volumen.");
+        voBloqueVideo(this::voPasoVideo);
+        if (voUri != null) boton("Siguiente: elegir el volumen", this::voPasoVolumen);
+        boton("Atrás", this::voInicio);
+    }
+
+    private void voPasoVolumen() {
+        nuevaPantalla("Paso 2: el volumen del video", this::voPasoVideo);
+        guia("Elige cuánto subir el volumen y escucha unos segundos para comprobar cómo suena.");
+        amBloqueCambio(amV, "video");
+        amBloqueVista(amV, voPcm);
+        boton("Se oye bien, continuar", () -> {
+            if (amLeer(amV)) voPasoGuardar();
+        });
+        boton("Atrás", this::voPasoVideo);
+    }
+
+    private void voPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar el video", this::voPasoVolumen);
+        guia("Último paso. Escribe el nombre y guarda una copia del video con el nuevo volumen.");
+        amV.campo = null;
+        amV.estado = null;
+        voBloqueGuardar(this::voPasoGuardar);
+        boton("Atrás", this::voPasoVolumen);
+    }
+
+    private void voManual() {
+        nuevaPantalla("Subir el volumen de un video, modo manual", this::mostrarMenu);
+        encabezado("Video");
+        voBloqueVideo(this::voManual);
+        if (voUri != null) {
+            encabezado("Volumen");
+            amBloqueCambio(amV, "video");
+            encabezado("Vista previa");
+            amBloqueVista(amV, voPcm);
+            encabezado("Guardar");
+            voBloqueGuardar(this::voManual);
         }
         boton("Volver al menú", this::mostrarMenu);
     }
