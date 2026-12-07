@@ -1390,11 +1390,24 @@ final class Audio {
 
     // ---------- Mis efectos: efectos de sonido propios en momentos exactos (versión 1.0) ----------
 
+    /**
+     * Cuántos marcos de un efecto suenan cuando se usa solo una parte (versión 1.7): desde iniSeg
+     * segundos dentro del efecto y durante durSeg segundos; con durSeg en 0 suena hasta el final.
+     */
+    static long marcosEfecto(File ef, double iniSeg, double durSeg) {
+        long total = ef.length() / BYTES_MARCO;
+        long desde = Math.max(0, Math.min(total, Math.round(iniSeg * HZ)));
+        long resto = total - desde;
+        if (durSeg > 0) resto = Math.min(resto, Math.round(durSeg * HZ));
+        return Math.max(0, resto);
+    }
+
     /** Duración total del audio con los efectos puestos: puede ser más larga si un efecto se pasa del final. */
-    static long totalConEfectos(File entrada, File[] efs, double[] segundos) {
+    static long totalConEfectos(File entrada, File[] efs, double[] segundos, double[] parteIni,
+            double[] parteDur) {
         long total = entrada.length() / BYTES_MARCO;
         for (int i = 0; i < efs.length; i++) {
-            long fin = Math.round(segundos[i] * HZ) + efs[i].length() / BYTES_MARCO;
+            long fin = Math.round(segundos[i] * HZ) + marcosEfecto(efs[i], parteIni[i], parteDur[i]);
             if (fin > total) total = fin;
         }
         return total;
@@ -1414,15 +1427,20 @@ final class Audio {
      * (en segundos) y con su volumen (en porcentaje, 100 es el volumen original del efecto).
      */
     static void mezclarEfectos(File entrada, File[] efs, double[] segundos, int[] volPct,
-            long desde, long hasta, Salida salida, Progreso prog, Cancelado can, int pIni, int pFin)
-            throws Exception {
+            double[] parteIni, double[] parteDur, long desde, long hasta, Salida salida,
+            Progreso prog, Cancelado can, int pIni, int pFin) throws Exception {
         final int bloque = 8192;
         final int ne = efs.length;
         final java.util.HashMap<File, short[]> memoria = new java.util.HashMap<>();
         final short[][] cue = new short[ne][];
         final long[] pos = new long[ne];
         final long[] largo = new long[ne];
+        final long[] salto = new long[ne]; // marcos del efecto que no suenan al principio
+        final boolean[] cortaIni = new boolean[ne];
+        final boolean[] cortaFin = new boolean[ne];
         final double[] g = new double[ne];
+        // Cuando se usa solo una parte, los bordes se suavizan 10 milisegundos para que no haya clic.
+        final long suave = HZ / 100;
         for (int i = 0; i < ne; i++) {
             short[] c = memoria.get(efs[i]);
             if (c == null) {
@@ -1430,7 +1448,11 @@ final class Audio {
                 memoria.put(efs[i], c);
             }
             cue[i] = c;
-            largo[i] = c.length / 2;
+            long completo = c.length / 2;
+            salto[i] = Math.max(0, Math.min(completo, Math.round(parteIni[i] * HZ)));
+            largo[i] = marcosEfecto(efs[i], parteIni[i], parteDur[i]);
+            cortaIni[i] = salto[i] > 0;
+            cortaFin[i] = salto[i] + largo[i] < completo;
             pos[i] = Math.round(segundos[i] * HZ);
             g[i] = volPct[i] / 100.0;
         }
@@ -1450,9 +1472,13 @@ final class Audio {
                     long fin = Math.min(pos[e] + largo[e], p + n);
                     for (long q = ini; q < fin; q++) {
                         int i = (int) (q - p);
-                        int k = (int) (q - pos[e]);
+                        long u = q - pos[e]; // marco dentro de la parte que suena
+                        int k = (int) (u + salto[e]);
+                        double ge = g[e];
+                        if (cortaIni[e] && u < suave) ge *= u / (double) suave;
+                        if (cortaFin[e] && largo[e] - u <= suave) ge *= (largo[e] - u) / (double) suave;
                         for (int ch = 0; ch < 2; ch++) {
-                            long v = Math.round(b[2 * i + ch] + cue[e][2 * k + ch] * g[e]);
+                            long v = Math.round(b[2 * i + ch] + cue[e][2 * k + ch] * ge);
                             if (v > 32767) v = 32767;
                             if (v < -32768) v = -32768;
                             b[2 * i + ch] = (short) v;
@@ -1473,10 +1499,10 @@ final class Audio {
 
     /** Un fragmento de hasta 20 segundos alrededor del efecto número indice, para escucharlo en su lugar. */
     static short[] vistaPreviaEfectos(File entrada, File[] efs, double[] segundos, int[] volPct,
-            int indice) throws Exception {
-        long total = totalConEfectos(entrada, efs, segundos);
+            double[] parteIni, double[] parteDur, int indice) throws Exception {
+        long total = totalConEfectos(entrada, efs, segundos, parteIni, parteDur);
         long pos = Math.round(segundos[indice] * HZ);
-        long largo = efs[indice].length() / BYTES_MARCO;
+        long largo = marcosEfecto(efs[indice], parteIni[indice], parteDur[indice]);
         long desde = Math.max(0, pos - 3L * HZ);
         long hasta = Math.min(total, Math.min(desde + 20L * HZ, pos + largo + 2L * HZ));
         if (hasta <= desde) {
@@ -1485,7 +1511,7 @@ final class Audio {
         }
         final short[] datos = new short[(int) (hasta - desde) * 2];
         final int[] fila = {0};
-        mezclarEfectos(entrada, efs, segundos, volPct, desde, hasta, (st, k) -> {
+        mezclarEfectos(entrada, efs, segundos, volPct, parteIni, parteDur, desde, hasta, (st, k) -> {
             System.arraycopy(st, 0, datos, fila[0] * 2, k * 2);
             fila[0] += k;
         }, null, null, 0, 0);
@@ -1494,14 +1520,15 @@ final class Audio {
 
     /** Guarda el audio con los efectos puestos como M4A (AAC) o WAV. */
     static void exportarEfectos(File entrada, File[] efs, double[] segundos, int[] volPct,
-            boolean wav, File destino, Progreso prog, Cancelado can) throws Exception {
-        long total = totalConEfectos(entrada, efs, segundos);
+            double[] parteIni, double[] parteDur, boolean wav, File destino, Progreso prog,
+            Cancelado can) throws Exception {
+        long total = totalConEfectos(entrada, efs, segundos, parteIni, parteDur);
         if (total <= 0) throw new Exception("No hay audio que exportar.");
         final byte[] bytes = new byte[8192 * 4];
         if (wav) {
             try (OutputStream os = new BufferedOutputStream(new FileOutputStream(destino), 1 << 16)) {
                 os.write(cabeceraWav(total * BYTES_MARCO));
-                mezclarEfectos(entrada, efs, segundos, volPct, 0, total, (st, n) -> {
+                mezclarEfectos(entrada, efs, segundos, volPct, parteIni, parteDur, 0, total, (st, n) -> {
                     aBytes(st, n, bytes);
                     os.write(bytes, 0, n * 4);
                 }, prog, can, 0, 100);
@@ -1509,7 +1536,7 @@ final class Audio {
         } else {
             CodificadorAac e = new CodificadorAac(destino);
             try {
-                mezclarEfectos(entrada, efs, segundos, volPct, 0, total, (st, n) -> {
+                mezclarEfectos(entrada, efs, segundos, volPct, parteIni, parteDur, 0, total, (st, n) -> {
                     aBytes(st, n, bytes);
                     e.agregar(bytes, n * 4);
                 }, prog, can, 0, 99);

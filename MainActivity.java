@@ -106,6 +106,9 @@ import java.util.function.LongSupplier;
  * 1.5 se pueden insertar pausas en un audio escuchando y poner una foto en un tramo de un video
  * conservando el sonido (sugerencia de Carlos, de Colombia). Desde la versión 1.6 se puede subir el
  * volumen de un audio o de un video, con limitador y vista previa (sugerencia de Ángel Castillo).
+ * Desde la versión 1.7 las imágenes de un video se pueden sincronizar escuchando el audio y tocando
+ * Siguiente foto (sugerencia de Zuleika), con revisión y ajuste de cada cambio, y de un efecto de
+ * sonido se puede usar solo una parte.
  * El botón Más opciones, arriba a la derecha, trae Salir.
  */
 public class MainActivity extends Activity {
@@ -1630,6 +1633,8 @@ public class MainActivity extends Activity {
         boton("Empezar un video nuevo con estas imágenes", () -> {
             vdImagenes.clear();
             vdPersonal = false;
+            vdSync = false;
+            vdCambios.clear();
             vdProyecto = "";
             vdZoomGlobal = 0;
             vdAgregar(uris, seguir);
@@ -2155,6 +2160,15 @@ public class MainActivity extends Activity {
     private double[] vdDuraciones() {
         int n = vdImagenes.size();
         double[] d = new double[n];
+        if (vdSyncValida()) {
+            double total = vdTotalSeg();
+            for (int i = 0; i < n; i++) {
+                double ini = i == 0 ? 0 : vdCambios.get(i - 1);
+                double fin = i == n - 1 ? total : vdCambios.get(i);
+                d[i] = Math.max(0.1, fin - ini);
+            }
+            return d;
+        }
         for (int i = 0; i < n; i++) {
             d[i] = vdPersonal ? vdSegDe(i) : vdTotalSeg() / n;
         }
@@ -2165,6 +2179,16 @@ public class MainActivity extends Activity {
         int n = vdImagenes.size();
         if (n == 0) return "Aún no hay imágenes.";
         double total = vdTotalSeg();
+        if (vdSync) {
+            if (!vdSyncValida()) {
+                return "Elegiste sincronizar escuchando, pero todavía no hay una sincronización "
+                        + "completa para estas " + n + " imágenes. Mientras tanto se repartirán en "
+                        + "partes iguales.";
+            }
+            return "Las imágenes cambian en los momentos que marcaste escuchando: " + (n - 1)
+                    + (n == 2 ? " cambio." : " cambios.") + " La última imagen dura hasta el final "
+                    + "del audio.";
+        }
         if (!vdPersonal) {
             double c = total / n;
             String c1 = c >= 10 ? String.valueOf(Math.round(c))
@@ -2271,6 +2295,8 @@ public class MainActivity extends Activity {
             if (vdPersonal) {
                 int s = vdSegDe(i);
                 t += " Dura " + s + (s == 1 ? " segundo." : " segundos.");
+            } else if (vdSyncValida()) {
+                t += " Empieza en " + vdMomento(i == 0 ? 0 : vdCambios.get(i - 1)) + ".";
             }
             if (im.zoom == 1) t += " Zoom: acercar.";
             else if (im.zoom == 2) t += " Zoom: alejar.";
@@ -2570,11 +2596,14 @@ public class MainActivity extends Activity {
 
     private void vdBloqueDuracion(final Runnable refrescar) {
         ciclo("Duración de las imágenes", new String[] {"Reparto automático en partes iguales",
-                "Personalizar la duración de cada imagen"}, () -> vdPersonal ? 1 : 0, v -> {
+                "Personalizar la duración de cada imagen",
+                "Sincronizar escuchando el audio"}, () -> vdSync ? 2 : (vdPersonal ? 1 : 0), v -> {
                     vdPersonal = v == 1;
+                    vdSync = v == 2;
                     refrescar.run();
                 });
         texto(vdResumenDuracion());
+        if (vdSync) vdBloqueSync(refrescar);
         if (vdPersonal) {
             texto("Toca una imagen para cambiar su duración.");
             vdListaImagenes(refrescar);
@@ -2672,6 +2701,9 @@ public class MainActivity extends Activity {
         } else if (((vdFlash > 0 || vdTransVis > 0) && n > 1) || Video.hayAnimTexto(vdImagenes)) {
             t += " Con el destello, las transiciones o el texto animado, el video se crea con más "
                     + "cuadros y tarda algo más de lo normal.";
+        }
+        if (vdSyncValida()) {
+            t += " Cada imagen cambia en el momento que marcaste escuchando.";
         }
         texto(t);
         final EditText nombre = campoNombre("Nombre del archivo", vdNombreSalida);
@@ -2781,11 +2813,338 @@ public class MainActivity extends Activity {
         boton("Crear otro video", () -> {
             vdImagenes.clear();
             vdPersonal = false;
+            vdSync = false;
+            vdCambios.clear();
             vdProyecto = "";
             vdZoomGlobal = 0;
             empezar(this::vdInicio, this::vdManual);
         });
         boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // SINCRONIZAR LAS IMÁGENES ESCUCHANDO EL AUDIO (versión 1.7, sugerencia de Zuleika)
+    // =====================================================================
+
+    private boolean vdSync = false; // las duraciones salen de los cambios marcados escuchando
+    /** Los segundos en que empieza cada imagen desde la segunda. La primera empieza en 0. */
+    private final ArrayList<Double> vdCambios = new ArrayList<>();
+    private Marcas vdSyncMarcas;
+
+    private static String vdMomento(double seg) {
+        return textoMomento(Math.round(seg * Audio.HZ));
+    }
+
+    /** Hay una sincronización completa y todavía sirve para estas imágenes y este audio. */
+    private boolean vdSyncValida() {
+        int n = vdImagenes.size();
+        if (!vdSync || n < 2 || vdCambios.size() != n - 1) return false;
+        double total = vdTotalSeg();
+        double antes = 0;
+        for (double c : vdCambios) {
+            if (c <= antes || c >= total) return false;
+            antes = c;
+        }
+        return true;
+    }
+
+    private void vdBloqueSync(final Runnable refrescar) {
+        if (vdImagenes.size() < 2) {
+            texto("Para sincronizar necesitas al menos dos imágenes.");
+            return;
+        }
+        if (vdAudioPcm == null) {
+            texto("Para sincronizar, primero elige el audio.");
+            return;
+        }
+        texto("Escuchas el audio y, en el momento en que quieres que cambie la imagen, tocas "
+                + "Siguiente foto. Después puedes escuchar cada cambio y ajustarlo.");
+        final boolean valida = vdSyncValida();
+        boton(valida ? "Sincronizar de nuevo escuchando el audio"
+                : "Sincronizar escuchando el audio", () -> vdSincronizar(refrescar));
+        if (valida) {
+            boton("Revisar y ajustar los cambios escuchando", () -> vdRevisarCambios(refrescar));
+        } else if (!vdCambios.isEmpty()) {
+            texto("Cambió el número de imágenes o el audio desde la última sincronización: vuelve "
+                    + "a sincronizar.");
+        }
+    }
+
+    /** Una frase corta para saber qué imagen es, sin leer toda su descripción. */
+    private String vdQueImagen(int i) {
+        Video.Imagen im = vdImagenes.get(i);
+        String t = "imagen " + (i + 1) + ", " + im.nombre;
+        String d = im.descripcion == null ? "" : im.descripcion.trim();
+        if (!d.isEmpty()) {
+            if (d.length() > 60) d = d.substring(0, 60) + "...";
+            t += " (" + d + ")";
+        }
+        return t;
+    }
+
+    /** Paso 2: escuchar y tocar Siguiente foto en el momento de cada cambio. */
+    private void vdSincronizar(final Runnable regreso) {
+        final int n = vdImagenes.size();
+        if (n < 2) {
+            aviso("Necesitas al menos dos imágenes para sincronizarlas.");
+            return;
+        }
+        if (vdAudioPcm == null) {
+            aviso("Primero elige el audio.");
+            return;
+        }
+        if (vdSyncMarcas == null || !vdSyncMarcas.pcm.equals(vdAudioPcm)
+                || vdSyncMarcas.total != vdAudioMarcos) {
+            vdSyncMarcas = new Marcas(vdAudioPcm, vdAudioMarcos);
+        }
+        final Marcas m = vdSyncMarcas;
+        m.pos = 0;
+        final ArrayList<Double> nuevos = new ArrayList<>();
+        nuevaPantalla("Sincronizar las imágenes escuchando", regreso);
+        String t = "Tienes " + n + " imágenes, así que marcarás " + (n - 1) + " cambios. La imagen 1 "
+                + "empieza sola al principio. Toca Reproducir o pausar y escucha. Justo después "
+                + "está el botón Siguiente foto: tócalo en el momento en que quieres que cambie la "
+                + "imagen. El audio no se detiene y el teléfono vibra al marcar; no se dice nada "
+                + "para no tapar el audio. Al marcar el último cambio, el audio se detiene solo. "
+                + "Después podrás escuchar cada cambio y ajustarlo.";
+        texto(t);
+        guia(t);
+        StringBuilder orden = new StringBuilder("El orden de las imágenes es: ");
+        for (int i = 0; i < n; i++) orden.append(i > 0 ? ". " : "").append(vdQueImagen(i));
+        texto(orden.append(".").toString());
+        final SeekBar[] posicion = new SeekBar[1];
+        final TextView estado = bloqueReproductor(m, posicion, null, est -> boton("Siguiente foto",
+                () -> {
+                    boolean sonando = reproductor.sonando() && !escuchaPrevia;
+                    long p = sonando ? reproductor.posicion() : m.pos;
+                    if (p < 0) p = m.pos;
+                    double seg = Math.round(p * 100.0 / Audio.HZ) / 100.0;
+                    double ultimo = nuevos.isEmpty() ? 0 : nuevos.get(nuevos.size() - 1);
+                    if (nuevos.size() >= n - 1) {
+                        if (!sonando) {
+                            est.setText("Ya marcaste los " + (n - 1) + " cambios. Toca Guardar la "
+                                    + "sincronización.");
+                        }
+                        return;
+                    }
+                    if (seg > vdTotalSeg() - 0.5) {
+                        if (!sonando) {
+                            est.setText("Esto está muy cerca del final del audio. No marqué el "
+                                    + "cambio.");
+                        }
+                        return;
+                    }
+                    if (seg < ultimo + 0.5) {
+                        if (!sonando) {
+                            est.setText("No marqué el cambio: tiene que estar al menos medio "
+                                    + "segundo después del anterior.");
+                        }
+                        return;
+                    }
+                    nuevos.add(seg);
+                    contenido.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                    if (nuevos.size() >= n - 1) {
+                        detenerEscucha();
+                        m.pos = Math.max(0, Math.min(m.total, p));
+                        ponerBarra(posicion[0], m.pos);
+                        est.setText("Marcaste los " + (n - 1) + " cambios. Toca Guardar la "
+                                + "sincronización, o empieza de nuevo.");
+                    } else if (!sonando) {
+                        est.setText("Cambio marcado: la imagen " + (nuevos.size() + 1)
+                                + " empieza en " + vdMomento(seg) + ". Llevas " + nuevos.size()
+                                + " de " + (n - 1) + " cambios.");
+                    }
+                }));
+        boton("¿Cuántos cambios llevo?", () -> estado.setText("Llevas " + nuevos.size() + " de "
+                + (n - 1) + " cambios marcados."
+                + (nuevos.isEmpty() ? "" : " El último, la imagen " + (nuevos.size() + 1)
+                + ", empieza en " + vdMomento(nuevos.get(nuevos.size() - 1)) + ".")));
+        boton("Deshacer el último cambio marcado", () -> {
+            if (nuevos.isEmpty()) {
+                estado.setText("Todavía no marcaste ningún cambio.");
+                return;
+            }
+            nuevos.remove(nuevos.size() - 1);
+            estado.setText("Quité el último cambio. Llevas " + nuevos.size() + " de " + (n - 1)
+                    + ".");
+        });
+        boton("Empezar de nuevo", () -> {
+            detenerEscucha();
+            nuevos.clear();
+            m.pos = 0;
+            ponerBarra(posicion[0], 0);
+            estado.setText("Empecemos de nuevo. Estás al principio del audio.");
+        });
+        boton("Guardar la sincronización", () -> {
+            detenerEscucha();
+            if (nuevos.size() < n - 1) {
+                estado.setText("Faltan " + (n - 1 - nuevos.size()) + " cambios por marcar. Llevas "
+                        + nuevos.size() + " de " + (n - 1) + ".");
+                return;
+            }
+            vdCambios.clear();
+            vdCambios.addAll(nuevos);
+            vdSync = true;
+            vdPersonal = false;
+            regreso.run();
+            guia("Listo, las imágenes quedaron sincronizadas. Puedes revisar y ajustar los cambios "
+                    + "escuchando.");
+        });
+        boton("Cancelar", regreso);
+    }
+
+    /** Paso 3: la lista de cambios, para escucharlos uno por uno y moverlos. */
+    private void vdRevisarCambios(final Runnable regreso) {
+        if (!vdSyncValida()) {
+            aviso("La sincronización ya no corresponde a estas imágenes y este audio. Sincroniza "
+                    + "de nuevo.");
+            regreso.run();
+            return;
+        }
+        final int k = vdCambios.size();
+        nuevaPantalla("Revisar los cambios de imagen", regreso);
+        String t = "Hay " + k + (k == 1 ? " cambio" : " cambios") + " de imagen. Toca uno para "
+                + "escucharlo, con un sonido que suena en el momento exacto del cambio, y para "
+                + "moverlo si hace falta.";
+        texto(t);
+        guia(t);
+        for (int i = 0; i < k; i++) {
+            final int idx = i;
+            boton("Cambio " + (i + 1) + ": de la imagen " + (i + 1) + " a la imagen " + (i + 2)
+                    + ", en " + vdMomento(vdCambios.get(i)) + ". Toca para escucharlo y ajustarlo.",
+                    () -> vdAjustarCambio(idx, regreso));
+        }
+        encabezado("Mover todos los cambios");
+        texto("Si siempre marcaste un poco tarde o un poco temprano, mueve todos los cambios a la "
+                + "vez. Después escucha uno para comprobarlo.");
+        final String[] nombres = {"Todos medio segundo antes", "Todos una décima antes",
+            "Todos una décima después", "Todos medio segundo después"};
+        final double[] saltos = {-0.5, -0.1, 0.1, 0.5};
+        for (int j = 0; j < nombres.length; j++) {
+            final double d = saltos[j];
+            final String nombre = nombres[j];
+            boton(nombre, () -> {
+                ArrayList<Double> prueba = new ArrayList<>();
+                double antes = 0;
+                for (double c : vdCambios) {
+                    double v = Math.round((c + d) * 100.0) / 100.0;
+                    if (v < antes + 0.5 || v > vdTotalSeg() - 0.5) {
+                        aviso("No se pueden mover todos así: algún cambio quedaría pegado al anterior "
+                                + "o al final del audio. Ajusta ese cambio por separado.");
+                        return;
+                    }
+                    prueba.add(v);
+                    antes = v;
+                }
+                vdCambios.clear();
+                vdCambios.addAll(prueba);
+                vdRevisarCambios(regreso);
+                aviso(nombre + ": listo.");
+            });
+        }
+        boton("Sincronizar de nuevo", () -> vdSincronizar(regreso));
+        boton("Volver", regreso);
+    }
+
+    private String vdTextoCambio(int idx) {
+        return "Este cambio ocurre en " + vdMomento(vdCambios.get(idx)) + ".";
+    }
+
+    private void vdAjustarCambio(final int idx, final Runnable regreso) {
+        if (idx < 0 || idx >= vdCambios.size() || idx + 1 >= vdImagenes.size()) {
+            vdRevisarCambios(regreso);
+            return;
+        }
+        final int k = vdCambios.size();
+        nuevaPantalla("Cambio " + (idx + 1) + " de " + k, () -> vdRevisarCambios(regreso));
+        String t = "Aquí la " + vdQueImagen(idx) + " pasa a la " + vdQueImagen(idx + 1) + ".";
+        texto(t);
+        final TextView momento = texto(vdTextoCambio(idx));
+        momento.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        final TextView estado = texto("Toca Escuchar el cambio: oirás 3 segundos antes y 3 después, "
+                + "con un sonido justo cuando cambia la imagen.");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar el cambio, con un sonido en ese momento", () -> vdVistaCambio(idx, estado));
+        final LongConsumer poner = marcos -> {
+            double antes = idx == 0 ? 0 : vdCambios.get(idx - 1);
+            double despues = idx == k - 1 ? vdTotalSeg() : vdCambios.get(idx + 1);
+            double v = Math.round(marcos * 100.0 / Audio.HZ) / 100.0;
+            double minimo = antes + 0.5;
+            double maximo = despues - 0.5;
+            String aviso = "";
+            if (v < minimo) {
+                v = minimo;
+                aviso = " No puede quedar antes de medio segundo después del cambio anterior.";
+            } else if (v > maximo) {
+                v = maximo;
+                aviso = " No puede quedar a menos de medio segundo del siguiente cambio o del final.";
+            }
+            vdCambios.set(idx, v);
+            momento.setText(vdTextoCambio(idx) + aviso);
+        };
+        final String[] nombres = {"Mover un segundo antes", "Mover medio segundo antes",
+            "Mover una décima antes", "Mover una décima después", "Mover medio segundo después",
+            "Mover un segundo después"};
+        final double[] saltos = {-1, -0.5, -0.1, 0.1, 0.5, 1};
+        for (int j = 0; j < nombres.length; j++) {
+            final double d = saltos[j];
+            boton(nombres[j], () -> poner.accept(Math.round((vdCambios.get(idx) + d) * Audio.HZ)));
+        }
+        barra("Barra del momento del cambio", vdAudioMarcos,
+                () -> Math.round(vdCambios.get(idx) * Audio.HZ), poner);
+        if (idx > 0) {
+            boton("Ir al cambio anterior", () -> vdAjustarCambio(idx - 1, regreso));
+        }
+        if (idx < k - 1) {
+            boton("Ir al cambio siguiente", () -> vdAjustarCambio(idx + 1, regreso));
+        }
+        boton("Volver a la lista de cambios", () -> vdRevisarCambios(regreso));
+    }
+
+    /** Reproduce 3 segundos antes y 3 después del cambio, con el sonido de transición encima. */
+    private void vdVistaCambio(final int idx, final TextView estado) {
+        final double t = vdCambios.get(idx);
+        final File pcm = vdAudioPcm;
+        final int tipo = vdTransTipo;
+        final double g = Math.max(60, vdTransVol) / 100.0;
+        final int id = pantallaId;
+        detenerVista();
+        estado.setText("Preparando la escucha.");
+        new Thread(() -> {
+            short[] datos = null;
+            String error = null;
+            try {
+                long cambio = Math.round(t * Audio.HZ);
+                long desde = Math.max(0, cambio - 3L * Audio.HZ);
+                datos = Audio.tramo(pcm, desde, 6);
+                short[] sonido = Audio.sonidoTransicion(tipo);
+                int salto = (int) (cambio - desde);
+                for (int i = 0; i < sonido.length / 2; i++) {
+                    int q = salto + i;
+                    if (2 * q + 1 >= datos.length) break;
+                    for (int ch = 0; ch < 2; ch++) {
+                        int v = Math.round((float) (datos[2 * q + ch] + sonido[2 * i + ch] * g));
+                        datos[2 * q + ch] = (short) Math.max(-32768, Math.min(32767, v));
+                    }
+                }
+            } catch (Throwable e) {
+                error = textoError(e);
+            }
+            final short[] d = datos;
+            final String falla = error;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                if (falla != null) {
+                    estado.setText(falla);
+                    return;
+                }
+                estado.setText("Escuchando el cambio. El sonido marca el momento en que cambia la "
+                        + "imagen.");
+                reproducir(d, () -> {
+                    if (id == pantallaId) estado.setText("Terminó la escucha.");
+                });
+            });
+        }).start();
     }
 
     // ----- Pasos guiados -----
@@ -2794,7 +3153,8 @@ public class MainActivity extends Activity {
         nuevaPantalla("Crear video con audio e imágenes", this::mostrarMenu);
         String t = "Vamos a crear un video con tu audio y una o varias imágenes. Te guiaré paso a "
                 + "paso: elegir el audio, elegir las imágenes (y describirlas si quieres), el tamaño "
-                + "y el encuadre, cuánto dura cada imagen, el zoom, el sonido y la transición "
+                + "y el encuadre, cuánto dura cada imagen (en partes iguales, a mano o sincronizada "
+                + "escuchando el audio), el zoom, el sonido y la transición "
                 + "visual entre imágenes, el filtro de color, el destello de luz, y exportar el video. El texto sobre "
                 + "las imágenes, con su animación, se pone al tocar cada imagen de la lista.";
         texto(t);
@@ -2843,7 +3203,8 @@ public class MainActivity extends Activity {
     private void vdPasoDuracion() {
         nuevaPantalla("Paso 4: duración de las imágenes", this::vdPasoFormato);
         String t = "Decide cuánto dura cada imagen: repartidas en partes iguales a lo largo del audio, "
-                + "o con la duración que tú elijas para cada una.";
+                + "con la duración que tú elijas para cada una, o sincronizadas escuchando el audio "
+                + "y tocando Siguiente foto en el momento en que quieres que cambie.";
         texto(t);
         guia(t);
         vdBloqueDuracion(this::vdPasoDuracion);
@@ -5157,7 +5518,9 @@ public class MainActivity extends Activity {
         "Subir el volumen de un audio: lo amplifica con un limitador para que no se distorsione, y "
                 + "escuchas antes de guardar una copia.",
         "Subir el volumen de un video: amplifica su sonido sin volver a comprimir la imagen y guarda "
-                + "una copia."
+                + "una copia.",
+        "Sincronizar fotos: crea un video y cambia cada foto en el momento que marques escuchando el "
+                + "audio."
     };
 
     /** Palabras que activan cada comando, sin acentos ni mayúsculas. El primero que coincide gana. */
@@ -5327,6 +5690,9 @@ public class MainActivity extends Activity {
             case 31:
                 entrar(this::voInicio, this::voManual);
                 break;
+            case 32:
+                entrar(this::vdInicio, this::vdManual);
+                break;
             default:
                 pedirSalir();
                 break;
@@ -5368,6 +5734,8 @@ public class MainActivity extends Activity {
         String efecto;
         double seg = 0;
         int vol = 100;
+        double ini = 0; // versión 1.7: desde qué segundo del efecto suena (0, el principio)
+        double dur = 0; // versión 1.7: cuántos segundos suenan (0, hasta el final del efecto)
     }
 
     private String efNombre;
@@ -5558,6 +5926,8 @@ public class MainActivity extends Activity {
         File[] archivos;
         double[] segundos;
         int[] volumenes;
+        double[] parteIni;
+        double[] parteDur;
     }
 
     private EfArreglos efArreglos(List<Colocado> lista) {
@@ -5565,11 +5935,15 @@ public class MainActivity extends Activity {
         a.archivos = new File[lista.size()];
         a.segundos = new double[lista.size()];
         a.volumenes = new int[lista.size()];
+        a.parteIni = new double[lista.size()];
+        a.parteDur = new double[lista.size()];
         for (int i = 0; i < lista.size(); i++) {
             Colocado c = lista.get(i);
             a.archivos[i] = new File(efDir(), c.efecto + ".pcm");
             a.segundos[i] = c.seg;
             a.volumenes[i] = c.vol;
+            a.parteIni[i] = c.ini;
+            a.parteDur[i] = c.dur;
         }
         return a;
     }
@@ -5591,7 +5965,7 @@ public class MainActivity extends Activity {
             final int idx = i;
             Colocado c = efColocados.get(i);
             boton("Efecto " + (i + 1) + ": " + c.efecto + ", en " + efSegundos(c.seg) + ", volumen "
-                    + c.vol + " por ciento", () -> efColocar(idx, refrescar));
+                    + c.vol + " por ciento" + efParteCorta(c), () -> efColocar(idx, refrescar));
         }
     }
 
@@ -5645,11 +6019,15 @@ public class MainActivity extends Activity {
             c.efecto = inicial.efecto;
             c.seg = inicial.seg;
             c.vol = inicial.vol;
+            c.ini = inicial.ini;
+            c.dur = inicial.dur;
         } else if (idx >= 0) {
             Colocado o = efColocados.get(idx);
             c.efecto = o.efecto;
             c.seg = o.seg;
             c.vol = o.vol;
+            c.ini = o.ini;
+            c.dur = o.dur;
         } else {
             c.efecto = nombres[0];
         }
@@ -5658,14 +6036,27 @@ public class MainActivity extends Activity {
                 + "dura " + formatoTiempo(efMarcos) + ".");
         final TextView etiqueta = texto("Efecto: " + c.efecto + ".");
         etiqueta.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        final TextView parte = texto(efParteLarga(c));
+        parte.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         boton("Elegir otro efecto", () -> new AlertDialog.Builder(this)
                 .setTitle("Elige el efecto")
                 .setItems(nombres, (d, k) -> {
+                    if (!nombres[k].equals(c.efecto)) {
+                        c.ini = 0;
+                        c.dur = 0;
+                        parte.setText(efParteLarga(c));
+                    }
                     c.efecto = nombres[k];
                     etiqueta.setText("Efecto: " + nombres[k] + ".");
                 })
                 .setNegativeButton("Cancelar", null)
                 .show());
+        boton("Usar solo una parte del efecto", () -> efElegirParte(c, () -> efColocar(idx, regreso, c)));
+        boton("Usar el efecto completo", () -> {
+            c.ini = 0;
+            c.dur = 0;
+            parte.setText(efParteLarga(c));
+        });
         final EditText campo = campoNombre("Momento en que suena. Escribe minutos y segundos, por "
                 + "ejemplo 0:12 o 1:05,5. También sirve solo segundos: 12,5", efSegundos(c.seg));
         boton("Elegir el momento escuchando", () -> {
@@ -5707,7 +6098,8 @@ public class MainActivity extends Activity {
                 short[] datos = null;
                 String error = null;
                 try {
-                    datos = Audio.vistaPreviaEfectos(pcm, a.archivos, a.segundos, a.volumenes, cual);
+                    datos = Audio.vistaPreviaEfectos(pcm, a.archivos, a.segundos, a.volumenes,
+                            a.parteIni, a.parteDur, cual);
                 } catch (Throwable e) {
                     error = textoError(e);
                 }
@@ -5741,6 +6133,68 @@ public class MainActivity extends Activity {
             });
         }
         boton("Cancelar", regreso);
+    }
+
+    // ----- Usar solo una parte de un efecto (versión 1.7) -----
+
+    private static String efDec(double v) {
+        return String.format(new Locale("es"), "%.1f", v);
+    }
+
+    /** Al final del nombre de un efecto colocado: vacío si suena completo. */
+    private static String efParteCorta(Colocado c) {
+        if (c.ini <= 0 && c.dur <= 0) return "";
+        return ", solo una parte: " + efParteLarga(c).replace("Parte del efecto: ", "")
+                .replace("Suena la parte ", "");
+    }
+
+    /** Dice con palabras qué parte del efecto suena. */
+    private static String efParteLarga(Colocado c) {
+        if (c.ini <= 0 && c.dur <= 0) return "Parte del efecto: suena completo.";
+        String desde = c.ini <= 0 ? "desde el principio del efecto"
+                : "desde el segundo " + efDec(c.ini) + " del efecto";
+        String dura = c.dur <= 0 ? "hasta el final del efecto"
+                : "durante " + efDec(c.dur) + " segundos";
+        return "Parte del efecto: suena " + desde + ", " + dura + ".";
+    }
+
+    /**
+     * Una pantalla para escuchar el efecto y marcar con botones el inicio y el fin de la parte que
+     * se quiere usar, con las marcas de la versión 1.4. Al terminar vuelve con alVolver.
+     */
+    private void efElegirParte(final Colocado c, final Runnable alVolver) {
+        final File ef = new File(efDir(), c.efecto + ".pcm");
+        if (!ef.exists() || ef.length() < Audio.BYTES_MARCO) {
+            aviso("No encontré ese efecto en Mis efectos.");
+            return;
+        }
+        final long total = ef.length() / Audio.BYTES_MARCO;
+        final Marcas m = new Marcas(ef, total);
+        if (c.ini > 0) m.ini = Math.min(total - 1, Math.round(c.ini * Audio.HZ));
+        if (c.dur > 0) m.fin = Math.min(total, m.desde() + Math.round(c.dur * Audio.HZ));
+        nuevaPantalla("Usar solo una parte del efecto " + c.efecto, alVolver);
+        String t = "Escucha el efecto, que dura " + textoMomento(total) + ". Cuando llegues a donde "
+                + "quieres que empiece, toca Marcar inicio aquí, y donde quieres que termine, "
+                + "Marcar fin aquí. Después toca Usar esta parte. Sin marca de inicio empieza desde "
+                + "el principio, y sin marca de fin sigue hasta el final.";
+        texto(t);
+        guia(t);
+        bloqueMarcas(m);
+        encabezado("Usar la parte marcada");
+        boton("Usar esta parte", () -> {
+            detenerEscucha();
+            double ini = Math.round(m.desde() * 10.0 / Audio.HZ) / 10.0;
+            double fin = Math.round(m.hasta() * 10.0 / Audio.HZ) / 10.0;
+            if (fin - ini < 0.1) {
+                aviso("La parte es demasiado corta. Marca al menos una décima de segundo.");
+                return;
+            }
+            boolean completo = ini <= 0 && m.fin < 0;
+            c.ini = completo ? 0 : ini;
+            c.dur = (completo || m.fin < 0) ? 0 : Math.round((fin - ini) * 10.0) / 10.0;
+            alVolver.run();
+        });
+        boton("Cancelar", alVolver);
     }
 
     // ----- Guardar -----
@@ -5777,7 +6231,8 @@ public class MainActivity extends Activity {
                 (p, c) -> {
                     try {
                         tmp.delete();
-                        Audio.exportarEfectos(pcm, a.archivos, a.segundos, a.volumenes, wav, tmp, p, c);
+                        Audio.exportarEfectos(pcm, a.archivos, a.segundos, a.volumenes, a.parteIni,
+                                a.parteDur, wav, tmp, p, c);
                         resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
                     } finally {
                         tmp.delete();
@@ -6406,6 +6861,10 @@ public class MainActivity extends Activity {
         j.put("formato", vdFormato);
         j.put("encuadre", vdEncuadre);
         j.put("personal", vdPersonal);
+        j.put("sync", vdSync);
+        JSONArray cambios = new JSONArray();
+        for (double c : new ArrayList<>(vdCambios)) cambios.put(c);
+        j.put("cambios", cambios);
         j.put("trans", vdTrans);
         j.put("transTipo", vdTransTipo);
         j.put("transVol", vdTransVol);
@@ -6553,6 +7012,13 @@ public class MainActivity extends Activity {
             vdFormato = entre(j.optInt("formato", 0), 0, Video.TAMANOS.length - 1);
             vdEncuadre = entre(j.optInt("encuadre", 1), 0, Video.NOMBRES_ENCUADRE.length - 1);
             vdPersonal = j.optBoolean("personal", false);
+            vdSync = j.optBoolean("sync", false);
+            vdCambios.clear();
+            JSONArray cambios = j.optJSONArray("cambios");
+            if (cambios != null) {
+                for (int i = 0; i < cambios.length(); i++) vdCambios.add(cambios.optDouble(i, 0));
+            }
+            if (vdSync) vdPersonal = false;
             vdTrans = j.optBoolean("trans", false);
             vdTransTipo = entre(j.optInt("transTipo", 0), 0, Audio.NOMBRES_TRANSICION.length - 1);
             vdTransVol = entre(j.optInt("transVol", 40), 10, 100);
@@ -6619,6 +7085,8 @@ public class MainActivity extends Activity {
         if (vdPersonal) {
             int s = vdSegDe(i);
             t.append(" Dura ").append(s).append(s == 1 ? " segundo." : " segundos.");
+        } else if (vdSyncValida()) {
+            t.append(" Empieza en ").append(vdMomento(i == 0 ? 0 : vdCambios.get(i - 1))).append(".");
         }
         t.append(" Toca para cambiarla por otra.");
         return t.toString();
@@ -7265,6 +7733,12 @@ public class MainActivity extends Activity {
     /** Los botones para escuchar: reproducir o pausar, saltar y una barra de posición. */
     private TextView bloqueReproductor(final Marcas m, final SeekBar[] posicion,
             final Runnable alMover) {
+        return bloqueReproductor(m, posicion, alMover, null);
+    }
+
+    /** Igual, y trasReproducir pone un botón extra justo después de Reproducir o pausar. */
+    private TextView bloqueReproductor(final Marcas m, final SeekBar[] posicion,
+            final Runnable alMover, final Consumer<TextView> trasReproducir) {
         final TextView estado = texto("Estás en " + textoMomento(m.pos) + ". El audio dura "
                 + textoMomento(m.total) + ".");
         estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -7282,6 +7756,7 @@ public class MainActivity extends Activity {
                 escuchar(m, m.pos, m.total, false, estado, alFinal);
             }
         });
+        if (trasReproducir != null) trasReproducir.accept(estado);
         final String[] nombres = {"Retroceder 5 segundos", "Adelantar 5 segundos",
             "Retroceder 1 segundo", "Adelantar 1 segundo", "Volver al principio"};
         final int[] saltos = {-5, 5, -1, 1, 0};
@@ -8440,6 +8915,7 @@ public class MainActivity extends Activity {
                 || n.contains("subir el sonido") || n.contains("subirle el sonido"))) {
             return video ? 31 : 30;
         }
+        if (n.contains("sincroniz")) return 32;
         if (video && n.contains("efecto") && !n.contains("voz")) return 26;
         for (int i = 0; i < CV_CLAVES.length; i++) {
             for (String k : CV_CLAVES[i]) {
@@ -9674,8 +10150,8 @@ public class MainActivity extends Activity {
                     try {
                         m4a.delete();
                         tmp.delete();
-                        Audio.exportarEfectos(pcm, a.archivos, a.segundos, a.volumenes, false, m4a,
-                                escalar(p, 0, 70), c);
+                        Audio.exportarEfectos(pcm, a.archivos, a.segundos, a.volumenes, a.parteIni,
+                                a.parteDur, false, m4a, escalar(p, 0, 70), c);
                         Video.unirConAudio(this, video, m4a, giro, seg, tmp, escalar(p, 70, 92), c);
                         resultado[0] = Audio.guardar(this, tmp, nombre, "video/mp4", true);
                         p.porcentaje(100);
