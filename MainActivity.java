@@ -1067,6 +1067,7 @@ public class MainActivity extends Activity {
                 || pedido == PEDIDO_CARPETA
                 || pedido == PEDIDO_PAUSAS
                 || pedido == PEDIDO_AMPLIFICAR
+                || pedido == PEDIDO_TONO
                 || (pedido >= PEDIDO_RECORTE && pedido <= PEDIDO_VELOCIDAD))) {
             aviso("La aplicación se reinició mientras elegías el archivo. Vuelve a elegirlo, por favor.");
             return;
@@ -1314,6 +1315,7 @@ public class MainActivity extends Activity {
         boton("Poner una foto en un tramo de un video", () -> entrar(this::fvInicio, this::fvManual));
         boton("Cambiar la velocidad de un video", () -> entrar(this::svInicio, this::svManual));
         boton("Subir el volumen de un video", () -> entrar(this::voInicio, this::voManual));
+        boton("Cambiar el tono del sonido de un video", () -> entrar(this::tvInicio, this::tvManual));
         boton("Agregar efectos de sonido a un video", () -> entrar(this::evInicio, this::evManual));
         boton("Lista de audios del teléfono", this::menuListaAudios);
         boton("Agregar efectos de sonido propios a un audio (Mis efectos)", () ->
@@ -1328,6 +1330,7 @@ public class MainActivity extends Activity {
         boton("Cambiar la velocidad de un audio", () -> entrar(this::vvInicio, this::vvManual));
         boton("Subir el volumen de un audio (amplificador)", () ->
                 entrar(this::amInicio, this::amManual));
+        boton("Cambiar el tono de un audio", () -> entrar(this::taInicio, this::taManual));
         boton("Transcribir un audio a texto", () -> entrar(this::trInicio, this::trManual));
         boton("Proyectos de video guardados", this::mostrarProyectos);
         boton("Comando de voz: abrir archivos y más", this::mostrarComandos);
@@ -1668,6 +1671,8 @@ public class MainActivity extends Activity {
                     () -> empezar(this::svPasoVelocidad, this::svManual), this::mostrarMenu));
             boton("Subirle el volumen a este video", () -> voCargar(u, nombre, info,
                     () -> empezar(this::voPasoVolumen, this::voManual), this::mostrarMenu));
+            boton("Cambiarle el tono del sonido a este video", () -> tvCargar(u, nombre, info,
+                    () -> empezar(this::tvPasoTono, this::tvManual), this::mostrarMenu));
             boton("Agregarle efectos de sonido a este video", () -> evCargar(u, nombre, info,
                     () -> empezar(this::evPasoBiblioteca, this::evManual), this::mostrarMenu));
             boton("Convertir este video en audio", () -> {
@@ -1697,6 +1702,9 @@ public class MainActivity extends Activity {
                         this::mostrarMenu));
         boton("Subirle el volumen", () ->
                 amCargar(u, nombre, () -> empezar(this::amPasoVolumen, this::amManual),
+                        this::mostrarMenu));
+        boton("Cambiarle el tono", () ->
+                taCargar(u, nombre, () -> empezar(this::taPasoTono, this::taManual),
                         this::mostrarMenu));
         boton("Unirlo con otros audios", () ->
                 uaAgregar(Collections.singletonList(u),
@@ -5520,7 +5528,11 @@ public class MainActivity extends Activity {
         "Subir el volumen de un video: amplifica su sonido sin volver a comprimir la imagen y guarda "
                 + "una copia.",
         "Sincronizar fotos: crea un video y cambia cada foto en el momento que marques escuchando el "
-                + "audio."
+                + "audio.",
+        "Cambiar el tono de un audio: lo hace más agudo o más grave sin cambiar su velocidad, y "
+                + "escuchas antes de guardar una copia.",
+        "Cambiar el tono de un video: cambia el tono de su sonido sin volver a comprimir la imagen y "
+                + "guarda una copia."
     };
 
     /** Palabras que activan cada comando, sin acentos ni mayúsculas. El primero que coincide gana. */
@@ -5564,8 +5576,8 @@ public class MainActivity extends Activity {
     private void mostrarComandos() {
         nuevaPantalla("Comando de voz", this::mostrarMenu);
         String t = "Di o escribe lo que quieres hacer. Por ejemplo: abrir archivos, grabar, mezclar, "
-                + "recortar un audio, unir audios, cambiar la velocidad, subir el volumen, crear un "
-                + "video, transcribir o describir una imagen. Con abrir archivos se abre el "
+                + "recortar un audio, unir audios, cambiar la velocidad, subir el volumen, cambiar el "
+                + "tono, crear un video, transcribir o describir una imagen. Con abrir archivos se abre el "
                 + "administrador de archivos del teléfono para que elijas un audio o un video, y "
                 + "después eliges qué hacer con "
                 + "él. Si no uso las palabras exactas, con tu clave de Gemini puedo interpretar lo "
@@ -5692,6 +5704,12 @@ public class MainActivity extends Activity {
                 break;
             case 32:
                 entrar(this::vdInicio, this::vdManual);
+                break;
+            case 33:
+                entrar(this::taInicio, this::taManual);
+                break;
+            case 34:
+                entrar(this::tvInicio, this::tvManual);
                 break;
             default:
                 pedirSalir();
@@ -8916,6 +8934,11 @@ public class MainActivity extends Activity {
             return video ? 31 : 30;
         }
         if (n.contains("sincroniz")) return 32;
+        if (!n.contains("asistente") && !n.contains("voz") && !n.contains("efecto")
+                && ((" " + n + " ").contains(" tono") || n.contains("semitono")
+                || n.contains("mas agudo") || n.contains("mas grave"))) {
+            return video ? 34 : 33;
+        }
         if (video && n.contains("efecto") && !n.contains("voz")) return 26;
         for (int i = 0; i < CV_CLAVES.length; i++) {
             for (String k : CV_CLAVES[i]) {
@@ -10522,8 +10545,9 @@ public class MainActivity extends Activity {
     }
 
     private String fvResumen() {
-        return "La foto se verá desde " + rvTiempo(fvIniMs) + " hasta " + rvTiempo(fvFinMs)
-                + ", durante " + rvTiempo(Math.max(0, fvFinMs - fvIniMs)) + ".";
+        return "La foto se verá" + (fvAjuste.encima ? " encima del video" : "") + " desde "
+                + rvTiempo(fvIniMs) + " hasta " + rvTiempo(fvFinMs) + ", durante "
+                + rvTiempo(Math.max(0, fvFinMs - fvIniMs)) + ".";
     }
 
     private void fvBloqueFoto(final Runnable refrescar) {
@@ -10542,20 +10566,36 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void fvBloqueAjuste() {
+    private void fvBloqueAjuste(final Runnable refrescar) {
         if (fvFoto == null || fvUri == null) return;
         final ImageView[] vista = new ImageView[1];
         final TextView[] estado = new TextView[1];
         final Runnable revisar = () -> fvRevisar(estado[0], vista[0]);
-        ciclo("Cómo se acomoda la foto", Video.NOMBRES_ENCUADRE, () -> fvAjuste.encuadre, v -> {
-            fvAjuste.encuadre = v;
-            revisar.run();
-        });
-        ciclo("Si rellena el cuadro, se conserva", FotoEnVideo.NOMBRES_PARTE, () -> fvAjuste.parte,
+        ciclo("Cómo se muestra la foto", FotoEnVideo.NOMBRES_MODO, () -> fvAjuste.encima ? 1 : 0,
                 v -> {
-                    fvAjuste.parte = v;
-                    revisar.run();
+                    fvAjuste.encima = v == 1;
+                    refrescar.run();
                 });
+        if (fvAjuste.encima) {
+            ciclo("Tamaño de la foto", FotoEnVideo.NOMBRES_TAMANO, () -> fvAjuste.tamano, v -> {
+                fvAjuste.tamano = v;
+                revisar.run();
+            });
+            ciclo("Dónde va la foto", FotoEnVideo.NOMBRES_POSICION, () -> fvAjuste.posicion, v -> {
+                fvAjuste.posicion = v;
+                revisar.run();
+            });
+        } else {
+            ciclo("Cómo se acomoda la foto", Video.NOMBRES_ENCUADRE, () -> fvAjuste.encuadre, v -> {
+                fvAjuste.encuadre = v;
+                revisar.run();
+            });
+            ciclo("Si rellena el cuadro, se conserva", FotoEnVideo.NOMBRES_PARTE,
+                    () -> fvAjuste.parte, v -> {
+                        fvAjuste.parte = v;
+                        revisar.run();
+                    });
+        }
         ciclo("Giro de la foto", FotoEnVideo.NOMBRES_GIRO, () -> fvAjuste.giro, v -> {
             fvAjuste.giro = v;
             revisar.run();
@@ -10581,6 +10621,8 @@ public class MainActivity extends Activity {
     /** Calcula en segundo plano la vista previa y la explicación de cómo queda la foto. */
     private void fvRevisar(final TextView estado, final ImageView vista) {
         final Uri foto = fvFoto;
+        final Uri video = fvUri;
+        final long iniMs = fvIniMs;
         final Video.Info info = fvInfo;
         final FotoEnVideo.Ajuste a = fvCopiaAjuste();
         final int id = pantallaId;
@@ -10588,10 +10630,11 @@ public class MainActivity extends Activity {
             String t;
             Bitmap b = null;
             try {
-                t = FotoEnVideo.comoQueda(this, foto, info, a);
+                t = a.encima ? FotoEnVideo.comoQuedaEncima(this, foto, info, a)
+                        : FotoEnVideo.comoQueda(this, foto, info, a);
                 int[] tam = FotoEnVideo.tamanoVisto(info);
-                b = FotoEnVideo.componer(this, foto, a, Math.max(16, tam[0] / 2),
-                        Math.max(16, tam[1] / 2));
+                b = FotoEnVideo.vista(this, foto, info, video, iniMs, a,
+                        Math.max(16, tam[0] / 2) & ~1, Math.max(16, tam[1] / 2) & ~1);
             } catch (Throwable e) {
                 Registro.error("revisar la foto de un video", e);
                 t = "No pude preparar la foto. " + textoError(e);
@@ -10614,11 +10657,16 @@ public class MainActivity extends Activity {
         a.encuadre = fvAjuste.encuadre;
         a.parte = fvAjuste.parte;
         a.giro = fvAjuste.giro;
+        a.encima = fvAjuste.encima;
+        a.tamano = fvAjuste.tamano;
+        a.posicion = fvAjuste.posicion;
         return a;
     }
 
     private void fvDescribir(final Runnable volverAqui) {
         final Uri foto = fvFoto;
+        final Uri video = fvUri;
+        final long iniMs = fvIniMs;
         final Video.Info info = fvInfo;
         final FotoEnVideo.Ajuste a = fvCopiaAjuste();
         final String clave = claveGemini();
@@ -10630,7 +10678,8 @@ public class MainActivity extends Activity {
                 (p, c) -> {
                     try {
                         int[] tam = FotoEnVideo.tamanoVisto(info);
-                        Bitmap b = FotoEnVideo.componer(this, foto, a, tam[0], tam[1]);
+                        Bitmap b = FotoEnVideo.vista(this, foto, info, video, iniMs, a, tam[0],
+                                tam[1]);
                         try (FileOutputStream os = new FileOutputStream(jpg)) {
                             b.compress(Bitmap.CompressFormat.JPEG, 90, os);
                         }
@@ -10736,8 +10785,10 @@ public class MainActivity extends Activity {
     private void fvInicio() {
         nuevaPantalla("Poner una foto en un tramo de un video", this::mostrarMenu);
         String t = "Vamos a mostrar una foto durante una parte de un video, conservando su sonido. "
-                + "Te guiaré en cuatro pasos: el video, el tramo, que marcas escuchando, la foto y "
-                + "su acomodo, y guardar.";
+                + "La foto puede tapar toda la imagen del video o ir encima de ella, en un tamaño y "
+                + "un lugar que tú eliges, mientras el video se sigue viendo alrededor. Te guiaré en "
+                + "cuatro pasos: el video, el tramo, que marcas escuchando, la foto y su acomodo, y "
+                + "guardar.";
         texto(t);
         guia(t);
         boton("Comenzar", this::fvPasoVideo);
@@ -10772,7 +10823,7 @@ public class MainActivity extends Activity {
         guia("Elige la foto, acomódala y revisa cómo queda.");
         texto(fvResumen());
         fvBloqueFoto(this::fvPasoFoto);
-        fvBloqueAjuste();
+        fvBloqueAjuste(this::fvPasoFoto);
         if (fvFoto != null) boton("Siguiente: guardar", this::fvPasoGuardar);
         boton("Atrás", this::fvPasoTramo);
     }
@@ -10795,7 +10846,7 @@ public class MainActivity extends Activity {
             fvBloqueTramo();
             encabezado("Foto");
             fvBloqueFoto(this::fvManual);
-            fvBloqueAjuste();
+            fvBloqueAjuste(this::fvManual);
             encabezado("Guardar");
             fvBloqueGuardar(this::fvManual);
         }
@@ -11354,6 +11405,462 @@ public class MainActivity extends Activity {
             amBloqueVista(amV, voPcm);
             encabezado("Guardar");
             voBloqueGuardar(this::voManual);
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // CAMBIAR EL TONO DE UN AUDIO Y DEL SONIDO DE UN VIDEO (versión 1.8, sugerencia de Daniela, de Colombia)
+    // =====================================================================
+
+    private static final int PEDIDO_TONO = 20;
+
+    /** Lo que se eligió para cambiar el tono. El audio y el video usan cada uno el suyo. */
+    private static final class TnAjuste {
+        double semitonos = CambioTono.INICIAL;
+        String desde = "";
+        EditText campo;
+        TextView estado;
+    }
+
+    private final TnAjuste tnA = new TnAjuste(); // el del audio
+    private final TnAjuste tnV = new TnAjuste(); // el del video
+
+    /** Lee lo escrito en el cuadro y lo deja en el ajuste. Devuelve false si no se entiende. */
+    private boolean tnLeer(TnAjuste e) {
+        if (e.campo == null || e.estado == null) return true;
+        double v = CambioTono.leer(e.campo.getText().toString());
+        if (Double.isNaN(v)) {
+            e.estado.setText("No entendí cuánto cambiar el tono. Escribe, por ejemplo, +2 para dos "
+                    + "semitonos más agudo, -3 para tres más grave, o una octava.");
+            return false;
+        }
+        if (!CambioTono.cabe(v)) {
+            e.estado.setText("El cambio tiene que estar entre menos 12 y más 12 semitonos. "
+                    + "Escribiste " + CambioTono.num(v) + ".");
+            return false;
+        }
+        e.semitonos = Math.max(Edicion.TONO_MIN, Math.min(Edicion.TONO_MAX, v));
+        e.estado.setText(CambioTono.describir(e.semitonos));
+        return true;
+    }
+
+    /** Cuánto cambiar el tono. Sirve para el audio y para el video. */
+    private void tnBloqueCambio(final TnAjuste e, final String que) {
+        texto("Cambiar el tono es hacer que el " + que + " suene más agudo o más grave sin cambiar "
+                + "su velocidad ni su duración. Se mide en semitonos, como las teclas de un piano: "
+                + "con un número positivo el tono sube, con uno negativo baja, y 12 es una octava. "
+                + "Va de menos 12 a más 12.");
+        final EditText campo = campoNombre("Cuánto cambiar el tono (por ejemplo +2, -3 o una octava)",
+                CambioTono.campo(e.semitonos));
+        final TextView estado = texto(CambioTono.describir(e.semitonos));
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        e.campo = campo;
+        e.estado = estado;
+        for (int k = 0; k < CambioTono.VALORES_ATAJOS.length; k++) {
+            final double v = CambioTono.VALORES_ATAJOS[k];
+            boton("Poner: " + CambioTono.NOMBRES_ATAJOS[k], () -> {
+                e.semitonos = v;
+                campo.setText(CambioTono.campo(v));
+                estado.setText(CambioTono.describir(v));
+            });
+        }
+        boton("Subir medio semitono", () -> tnPaso(e, campo, estado, 0.5));
+        boton("Bajar medio semitono", () -> tnPaso(e, campo, estado, -0.5));
+        boton("Usar el cambio escrito", () -> tnLeer(e));
+    }
+
+    private void tnPaso(TnAjuste e, EditText campo, TextView estado, double delta) {
+        if (!tnLeer(e)) return;
+        double nuevo = e.semitonos + delta;
+        if (!CambioTono.cabe(nuevo)) {
+            estado.setText("Ya llegaste al límite: el tono va de menos 12 a más 12 semitonos.");
+            return;
+        }
+        e.semitonos = nuevo;
+        campo.setText(CambioTono.campo(nuevo));
+        estado.setText(CambioTono.describir(nuevo));
+    }
+
+    /** Escuchar unos segundos con el nuevo tono, o los mismos segundos originales. */
+    private void tnBloqueVista(final TnAjuste e, final File pcm) {
+        final long marcos = pcm.length() / Audio.BYTES_MARCO;
+        texto("Antes de guardar, escucha 20 segundos con el nuevo tono y esos mismos 20 segundos "
+                + "originales para comparar. Puedes elegir desde qué minuto escuchar.");
+        final EditText desde = campoNombre("Escuchar desde (minutos:segundos, vacío para el "
+                + "principio)", e.desde);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar 20 segundos con el nuevo tono", () -> {
+            if (!tnLeer(e)) {
+                estado.setText(e.estado.getText());
+                return;
+            }
+            e.desde = desde.getText().toString();
+            tnEscuchar(e, pcm, marcos, estado, true);
+        });
+        boton("Escuchar esos 20 segundos originales", () -> {
+            e.desde = desde.getText().toString();
+            tnEscuchar(e, pcm, marcos, estado, false);
+        });
+    }
+
+    private void tnEscuchar(final TnAjuste e, final File pcm, final long marcos,
+            final TextView estado, final boolean conCambio) {
+        double seg = e.desde.trim().isEmpty() ? 0 : leerTiempo(e.desde);
+        if (seg < 0) {
+            estado.setText("No entendí el tiempo " + e.desde.trim() + ". Escríbelo como minutos y "
+                    + "segundos, por ejemplo 1:05.");
+            return;
+        }
+        final long desdeMarco = Math.round(seg * Audio.HZ);
+        if (desdeMarco >= marcos) {
+            estado.setText("Dura " + duracion(marcos) + ", así que no puedo escuchar desde "
+                    + e.desde.trim() + ".");
+            return;
+        }
+        detenerVista();
+        if (tts != null) tts.stop();
+        final int id = pantallaId;
+        final double st = e.semitonos;
+        final File t1 = cache("tono_prev_a.pcm");
+        final File t2 = cache("tono_prev_b.pcm");
+        estado.setText("Preparando la vista previa.");
+        new Thread(() -> {
+            short[] datos = null;
+            String error = null;
+            try {
+                datos = conCambio ? Edicion.vistaPreviaTono(pcm, st, desdeMarco, 20, t1, t2)
+                        : Audio.tramo(pcm, desdeMarco, 20);
+            } catch (Throwable ex) {
+                error = textoError(ex);
+            }
+            final short[] d = datos;
+            final String falla = error;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                if (falla != null) {
+                    estado.setText(falla);
+                    return;
+                }
+                estado.setText(conCambio ? "Escuchando con el nuevo tono." : "Escuchando el original.");
+                reproducir(d, () -> {
+                    if (id != pantallaId) return;
+                    estado.setText("Terminó la vista previa.");
+                    guia("Terminó la vista previa. Dime cómo se oyó.");
+                });
+            });
+        }).start();
+    }
+
+    // ---------- Cambiar el tono de un audio ----------
+
+    private String taNombre;
+    private File taPcm;
+    private long taMarcos;
+    private int taFormato = 0;
+    private String taNombreSalida = "Audio con otro tono";
+
+    private void taCargar(final Uri u, final String nombre, final Runnable alTerminar,
+            final Runnable atras) {
+        final File pcm = cache("tono.pcm");
+        prepararAudio(u, nombre, pcm, marcos -> {
+            taNombre = nombre;
+            taPcm = pcm;
+            taMarcos = marcos;
+            tnA.desde = "";
+            String base = sinExtension(nombre);
+            taNombreSalida = base.isEmpty() ? "Audio con otro tono" : base + " con otro tono";
+            alTerminar.run();
+        }, atras);
+    }
+
+    private void taBloqueAudio(final Runnable refrescar) {
+        boolean hay = taPcm != null;
+        texto(hay ? "Audio: " + taNombre + ". Dura " + duracion(taMarcos) + "."
+                : "Todavía no elegiste el audio.");
+        boton(hay ? "Cambiar el audio" : "Elegir el audio", () ->
+                elegirArchivo(PEDIDO_TONO, "audio/*", false, uris ->
+                        taCargar(uris.get(0), nombreDe(uris.get(0)), refrescar, refrescar)));
+    }
+
+    private void taBloqueGuardar(final Runnable volverAqui) {
+        texto(CambioTono.describir(tnA.semitonos));
+        texto("Se guarda una copia nueva, con otro nombre: tu audio original no se cambia.");
+        final EditText nombre = campoNombre("Nombre del archivo", taNombreSalida);
+        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
+                "WAV, sin compresión: pesa mucho"}, () -> taFormato, v -> taFormato = v);
+        boton("Guardar una copia con el nuevo tono", () -> {
+            if (!tnLeer(tnA)) {
+                aviso(tnA.estado.getText().toString());
+                return;
+            }
+            if (Math.abs(tnA.semitonos) < 0.005) {
+                aviso("Con ese cambio el tono queda igual. Elige otro.");
+                return;
+            }
+            taNombreSalida = nombre.getText().toString();
+            taExportar(volverAqui);
+        });
+    }
+
+    private void taExportar(final Runnable volverAqui) {
+        final boolean wav = taFormato == 1;
+        final String nombre = nombreArchivo(taNombreSalida, "Audio con otro tono")
+                + (wav ? ".wav" : ".m4a");
+        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+        final File pcm = taPcm;
+        final double st = tnA.semitonos;
+        final File tmpPcm = cache("tono_salida.pcm");
+        final File tmp = cache(wav ? "tono_salida.wav" : "tono_salida.m4a");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Cambiando el tono",
+                "Estoy cambiando el tono de tu audio y guardando una copia. Puede tardar un poco "
+                        + "si es largo. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmpPcm.delete();
+                        tmp.delete();
+                        Edicion.tono(pcm, tmpPcm, st, escalar(p, 0, 75), c);
+                        if (wav) Audio.pcmAWav(tmpPcm, tmp, escalar(p, 75, 95), c);
+                        else Audio.pcmAM4a(tmpPcm, tmp, escalar(p, 75, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                    } finally {
+                        tmpPcm.delete();
+                        tmp.delete();
+                    }
+                },
+                () -> taResultado(resultado[0], nombre, mime), volverAqui);
+    }
+
+    private void taResultado(final Uri uri, String nombre, final String mime) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        ultimaMezclaUri = uri;
+        ultimaMezclaNombre = guardado;
+        nuevaPantalla("Audio guardado", this::mostrarMenu);
+        String t = "Tu audio se guardó como una copia nueva en la carpeta Música, dentro de la carpeta "
+                + Audio.CARPETA + ", con el nombre " + guardado + ". " + CambioTono.describir(tnA.semitonos);
+        texto(t);
+        guia("Listo. " + t);
+        boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
+        boton("Compartir el audio", () -> compartir(uri, mime));
+        boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
+        boton("Probar otro tono con el mismo audio", () ->
+                empezar(this::taPasoTono, this::taManual));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void taInicio() {
+        nuevaPantalla("Cambiar el tono de un audio", this::mostrarMenu);
+        String t = "Vamos a cambiar el tono de un audio, para que suene más agudo o más grave sin "
+                + "cambiar su velocidad ni su duración. Tú eliges cuántos semitonos. Antes de guardar "
+                + "escuchas unos segundos y los comparas con el original, y siempre se guarda una "
+                + "copia nueva: tu audio original no se cambia. Te guiaré en tres pasos: el audio, el "
+                + "tono con una vista previa, y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::taPasoAudio);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void taPasoAudio() {
+        nuevaPantalla("Paso 1: el audio", this::taInicio);
+        String t = "Elige el audio al que quieres cambiarle el tono. Puede ser MP3, M4A, WAV u otros "
+                + "formatos, o el sonido de un video.";
+        texto(t);
+        guia(t);
+        taBloqueAudio(this::taPasoAudio);
+        if (taPcm != null) boton("Siguiente: elegir el tono", this::taPasoTono);
+        boton("Atrás", this::taInicio);
+    }
+
+    private void taPasoTono() {
+        nuevaPantalla("Paso 2: el tono", this::taPasoAudio);
+        String t = "Elige cuánto cambiar el tono y escucha unos segundos para comprobar cómo suena. "
+                + "Puedes cambiarlo las veces que quieras.";
+        texto(t);
+        guia(t);
+        tnBloqueCambio(tnA, "audio");
+        tnBloqueVista(tnA, taPcm);
+        boton("Se oye bien, continuar", () -> {
+            if (tnLeer(tnA)) taPasoGuardar();
+        });
+        boton("Atrás", this::taPasoAudio);
+    }
+
+    private void taPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar", this::taPasoTono);
+        String t = "Último paso. Elige el nombre y el formato, y guarda una copia con el nuevo tono.";
+        texto(t);
+        guia(t);
+        tnA.campo = null;
+        tnA.estado = null;
+        taBloqueGuardar(this::taPasoGuardar);
+        boton("Atrás", this::taPasoTono);
+    }
+
+    private void taManual() {
+        nuevaPantalla("Cambiar el tono de un audio, modo manual", this::mostrarMenu);
+        texto("En modo manual tienes todas las opciones en esta pantalla, sin pasos guiados.");
+        encabezado("Audio");
+        taBloqueAudio(this::taManual);
+        if (taPcm == null) {
+            texto("Cuando elijas el audio, aparecerán los demás ajustes.");
+            boton("Volver al menú", this::mostrarMenu);
+            return;
+        }
+        encabezado("Tono");
+        tnBloqueCambio(tnA, "audio");
+        encabezado("Vista previa");
+        tnBloqueVista(tnA, taPcm);
+        encabezado("Guardar");
+        taBloqueGuardar(this::taManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // ---------- Cambiar el tono del sonido de un video, sin volver a comprimir la imagen ----------
+
+    private Uri tvUri;
+    private String tvNombre;
+    private Video.Info tvInfo;
+    private File tvPcm;
+    private String tvNombreSalida = "Video con otro tono";
+
+    private void tvCargar(final Uri u, final String nombre, final Video.Info info,
+            final Runnable alTerminar, final Runnable atras) {
+        if (!info.audio) {
+            aviso("Este video no tiene sonido, así que no hay nada a lo que cambiarle el tono.");
+            atras.run();
+            return;
+        }
+        final File pcm = cache("tono_video.pcm");
+        leerSonido(u, info, pcm, () -> {
+            tvUri = u;
+            tvNombre = nombre;
+            tvInfo = info;
+            tvPcm = pcm;
+            tnV.desde = "";
+            String base = sinExtension(nombre);
+            tvNombreSalida = base.isEmpty() ? "Video con otro tono" : base + " con otro tono";
+            alTerminar.run();
+        }, atras);
+    }
+
+    private void tvBloqueVideo(final Runnable refrescar) {
+        texto(tvUri == null ? "Todavía no elegiste el video." : textoVideo(tvNombre, tvInfo));
+        boton(tvUri == null ? "Elegir el video" : "Cambiar el video", () ->
+                elegirVideo((u, i) -> tvCargar(u, nombreDe(u), i, refrescar, refrescar), refrescar));
+    }
+
+    private void tvBloqueGuardar(final Runnable volverAqui) {
+        texto(CambioTono.describir(tnV.semitonos));
+        texto("Se guarda una copia nueva del video: el original no se cambia. La imagen no se vuelve "
+                + "a comprimir, así que conserva su calidad, y solo se cambia el sonido.");
+        final EditText nombre = campoNombre("Nombre del video", tvNombreSalida);
+        boton("Guardar una copia del video con el nuevo tono", () -> {
+            if (!tnLeer(tnV)) {
+                aviso(tnV.estado.getText().toString());
+                return;
+            }
+            if (Math.abs(tnV.semitonos) < 0.005) {
+                aviso("Con ese cambio el tono queda igual. Elige otro.");
+                return;
+            }
+            tvNombreSalida = nombre.getText().toString();
+            tvExportar(volverAqui);
+        });
+    }
+
+    private void tvExportar(final Runnable volverAqui) {
+        final Uri video = tvUri;
+        final File pcm = tvPcm;
+        final int giro = tvInfo.giro;
+        final double st = tnV.semitonos;
+        final String nombre = nombreArchivo(tvNombreSalida, "Video con otro tono") + ".mp4";
+        final File tmp = cache("tv_salida.mp4");
+        final File tmpPcm = cache("tv_audio.pcm");
+        final File m4a = cache("tv_audio.m4a");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Cambiando el tono del video",
+                "Estoy cambiando el tono del sonido y guardando una copia del video. La imagen no se "
+                        + "vuelve a comprimir. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmpPcm.delete();
+                        m4a.delete();
+                        tmp.delete();
+                        Edicion.tono(pcm, tmpPcm, st, escalar(p, 0, 50), c);
+                        Audio.pcmAM4a(tmpPcm, m4a, escalar(p, 50, 65), c);
+                        tmpPcm.delete();
+                        VideoEdicion.copiar(this, video, m4a, false, giro, 0, Long.MAX_VALUE, 1.0,
+                                tmp, escalar(p, 65, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        tmp.delete();
+                        tmpPcm.delete();
+                        m4a.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre,
+                        " La imagen no se volvió a comprimir, así que conserva su calidad. "
+                                + CambioTono.describir(st),
+                        "Probar otro tono con el mismo video",
+                        () -> empezar(this::tvPasoTono, this::tvManual)),
+                volverAqui);
+    }
+
+    private void tvInicio() {
+        nuevaPantalla("Cambiar el tono del sonido de un video", this::mostrarMenu);
+        String t = "Vamos a cambiar el tono del sonido de un video, para que suene más agudo o más "
+                + "grave sin cambiar su velocidad. Tú eliges cuántos semitonos. La imagen no se vuelve "
+                + "a comprimir, y se guarda una copia nueva: tu video original no se cambia. Te "
+                + "guiaré en tres pasos: el video, el tono con una vista previa, y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::tvPasoVideo);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void tvPasoVideo() {
+        nuevaPantalla("Paso 1: el video para el tono", this::tvInicio);
+        guia("Elige el video al que quieres cambiarle el tono del sonido.");
+        tvBloqueVideo(this::tvPasoVideo);
+        if (tvUri != null) boton("Siguiente: elegir el tono", this::tvPasoTono);
+        boton("Atrás", this::tvInicio);
+    }
+
+    private void tvPasoTono() {
+        nuevaPantalla("Paso 2: el tono del video", this::tvPasoVideo);
+        guia("Elige cuánto cambiar el tono y escucha unos segundos para comprobar cómo suena.");
+        tnBloqueCambio(tnV, "video");
+        tnBloqueVista(tnV, tvPcm);
+        boton("Se oye bien, continuar", () -> {
+            if (tnLeer(tnV)) tvPasoGuardar();
+        });
+        boton("Atrás", this::tvPasoVideo);
+    }
+
+    private void tvPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar el video", this::tvPasoTono);
+        guia("Último paso. Escribe el nombre y guarda una copia del video con el nuevo tono.");
+        tnV.campo = null;
+        tnV.estado = null;
+        tvBloqueGuardar(this::tvPasoGuardar);
+        boton("Atrás", this::tvPasoTono);
+    }
+
+    private void tvManual() {
+        nuevaPantalla("Cambiar el tono del sonido de un video, modo manual", this::mostrarMenu);
+        encabezado("Video");
+        tvBloqueVideo(this::tvManual);
+        if (tvUri != null) {
+            encabezado("Tono");
+            tnBloqueCambio(tnV, "video");
+            encabezado("Vista previa");
+            tnBloqueVista(tnV, tvPcm);
+            encabezado("Guardar");
+            tvBloqueGuardar(this::tvManual);
         }
         boton("Volver al menú", this::mostrarMenu);
     }

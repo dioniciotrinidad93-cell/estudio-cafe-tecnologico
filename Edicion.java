@@ -440,6 +440,95 @@ final class Edicion {
         }
     }
 
+    // ---------- Cambiar el tono, sin cambiar la velocidad (versión 1.8) ----------
+
+    /** Lo más que se puede subir o bajar el tono, en semitonos: una octava hacia cada lado. */
+    static final double TONO_MIN = -12.0;
+    static final double TONO_MAX = 12.0;
+
+    /** La razón de frecuencias de un cambio de tono: 12 semitonos son el doble (una octava). */
+    static double razonTono(double semitonos) {
+        return Math.pow(2.0, semitonos / 12.0);
+    }
+
+    private static Audio.Progreso tramoProgreso(final Audio.Progreso p, final int ini, final int fin) {
+        if (p == null) return null;
+        return v -> p.porcentaje(ini + v * (fin - ini) / 100);
+    }
+
+    /**
+     * Cambia el tono de un audio de trabajo sin cambiar su duración ni su velocidad. Primero estira
+     * o encoge el audio con WSOLA, que conserva el tono, y después lo lee más rápido o más lento
+     * para que el tono suba o baje y la duración vuelva a ser la de antes. semitonos positivos
+     * suben el tono y negativos lo bajan.
+     */
+    static void tono(File entrada, File salida, double semitonos, Audio.Progreso prog,
+            Audio.Cancelado can) throws Exception {
+        if (!(semitonos >= TONO_MIN - 0.001 && semitonos <= TONO_MAX + 0.001)) {
+            throw new Exception("El cambio de tono tiene que estar entre menos 12 y más 12 semitonos.");
+        }
+        if (entrada.length() / B <= 0) throw new Exception("No hay audio que procesar.");
+        final double razon = razonTono(Math.max(TONO_MIN, Math.min(TONO_MAX, semitonos)));
+        salida.delete();
+        if (Math.abs(razon - 1.0) < 0.0005) {
+            try (Fuente src = new Fuente(entrada);
+                    OutputStream os = new BufferedOutputStream(new FileOutputStream(salida), 1 << 16)) {
+                Salida out = new Salida(os);
+                copiarTodo(src, out, prog, can);
+                out.vaciar();
+            } catch (Exception e) {
+                salida.delete();
+                throw e;
+            }
+            if (prog != null) prog.porcentaje(100);
+            return;
+        }
+        final File estirado = new File(salida.getPath() + ".est");
+        estirado.delete();
+        try {
+            // Paso 1: dura 'razon' veces más (o menos), con el mismo tono.
+            try (Fuente src = new Fuente(entrada);
+                    OutputStream os = new BufferedOutputStream(new FileOutputStream(estirado), 1 << 16)) {
+                Salida out = new Salida(os);
+                wsola(src, 1.0 / razon, out, tramoProgreso(prog, 0, 60), can);
+                out.vaciar();
+            }
+            // Paso 2: se lee a 'razon' veces la velocidad: sube el tono y la duración vuelve a la original.
+            try (Fuente src = new Fuente(estirado);
+                    OutputStream os = new BufferedOutputStream(new FileOutputStream(salida), 1 << 16)) {
+                Salida out = new Salida(os);
+                remuestrear(src, razon, out, tramoProgreso(prog, 60, 99), can);
+                out.vaciar();
+            }
+        } catch (Exception e) {
+            salida.delete();
+            throw e;
+        } finally {
+            estirado.delete();
+        }
+        if (prog != null) prog.porcentaje(100);
+    }
+
+    /**
+     * Cambia el tono de unos segundos del audio, a partir de un punto, y los devuelve para
+     * escucharlos. tmpEntrada y tmpSalida son archivos de trabajo que se borran al terminar.
+     */
+    static short[] vistaPreviaTono(File pcm, double semitonos, long desde, int segundos,
+            File tmpEntrada, File tmpSalida) throws Exception {
+        long total = pcm.length() / B;
+        long d = Math.max(0, Math.min(desde, total));
+        long n = Math.min((long) segundos * Audio.HZ, total - d);
+        if (n <= 0) throw new Exception("No hay audio en ese punto.");
+        try {
+            Audio.recortarPcm(pcm, tmpEntrada, d, d + n, null, null);
+            tono(tmpEntrada, tmpSalida, semitonos, null, null);
+            return leerTodo(tmpSalida);
+        } finally {
+            tmpEntrada.delete();
+            tmpSalida.delete();
+        }
+    }
+
     // ---------- Vista previa de la velocidad ----------
 
     private static short[] leerTodo(File pcm) throws Exception {

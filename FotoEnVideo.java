@@ -39,11 +39,30 @@ final class FotoEnVideo {
     /** El lado más largo que se guarda; los videos más grandes se reducen. */
     private static final int LADO_MAX = 1920;
 
+    /** Los tamaños de la foto cuando va encima del video, como parte del ancho del cuadro. */
+    static final String[] NOMBRES_TAMANO = {"Pequeña, una cuarta parte del ancho del video",
+        "Mediana, un tercio del ancho", "Grande, la mitad del ancho",
+        "Muy grande, tres cuartas partes del ancho"};
+    static final int[] PORCIENTO_TAMANO = {25, 33, 50, 75};
+
+    /** Dónde se pone la foto encima del video: una cuadrícula de tres por tres. */
+    static final String[] NOMBRES_POSICION = {"Arriba a la izquierda", "Arriba en el centro",
+        "Arriba a la derecha", "En el centro a la izquierda", "En el centro",
+        "En el centro a la derecha", "Abajo a la izquierda", "Abajo en el centro",
+        "Abajo a la derecha"};
+
+    static final String[] NOMBRES_MODO = {
+        "La foto tapa toda la imagen del video durante el tramo",
+        "La foto va encima de la imagen del video, que se sigue viendo alrededor"};
+
     /** Cómo se acomoda la foto en el cuadro. */
     static final class Ajuste {
         int encuadre = 1; // ver Video.NOMBRES_ENCUADRE
         int parte = 0; // al rellenar, qué parte de la foto se conserva
         int giro = 0; // cuartos de vuelta a la derecha
+        boolean encima = false; // versión 1.8: la foto va encima del video, sin taparlo todo
+        int tamano = 1; // con encima: ver PORCIENTO_TAMANO
+        int posicion = 8; // con encima: ver NOMBRES_POSICION
     }
 
     /** El tamaño de guardado, en la orientación en que el video está grabado por dentro. */
@@ -161,6 +180,197 @@ final class FotoEnVideo {
             r.append(" La foto es pequeña para este video y puede verse borrosa.");
         }
         return r.toString();
+    }
+
+    // ---------- La foto encima del video (versión 1.8) ----------
+
+    /**
+     * El lugar de la foto encima del video, en el cuadro tal como se ve (ancho vw, alto vh), para una
+     * foto de proporción fw por fh. Devuelve {x, y, ancho, alto}, todo en números pares porque los
+     * colores del video se guardan de dos en dos píxeles.
+     */
+    static int[] lugarEncima(Ajuste a, int vw, int vh, int fw, int fh) {
+        int pct = PORCIENTO_TAMANO[Math.max(0, Math.min(PORCIENTO_TAMANO.length - 1, a.tamano))];
+        int bw = Math.round(vw * pct / 100f);
+        int bh = Math.round(bw * (float) fh / Math.max(1, fw));
+        int tope = Math.round(vh * 0.9f);
+        if (bh > tope) {
+            bh = tope;
+            bw = Math.round(bh * (float) fw / Math.max(1, fh));
+        }
+        bw = Math.max(16, Math.min(vw & ~1, bw & ~1));
+        bh = Math.max(16, Math.min(vh & ~1, bh & ~1));
+        int margen = Math.max(4, Math.round(Math.min(vw, vh) * 0.04f)) & ~1;
+        int col = Math.max(0, Math.min(8, a.posicion)) % 3;
+        int fila = Math.max(0, Math.min(8, a.posicion)) / 3;
+        int x = col == 0 ? margen : col == 1 ? (vw - bw) / 2 : vw - bw - margen;
+        int y = fila == 0 ? margen : fila == 1 ? (vh - bh) / 2 : vh - bh - margen;
+        x = Math.max(0, Math.min(vw - bw, x)) & ~1;
+        y = Math.max(0, Math.min(vh - bh, y)) & ~1;
+        return new int[] {x, y, bw, bh};
+    }
+
+    private static int[] tamanoFoto(Context c, Uri foto, Ajuste a, int vw, int vh) throws Exception {
+        Bitmap f = cargarFoto(c, foto, a, vw, vh);
+        int[] t = {f.getWidth(), f.getHeight()};
+        f.recycle();
+        return t;
+    }
+
+    /** La foto ya reducida al tamaño exacto que ocupa encima del video. */
+    private static Bitmap fotoEncima(Context c, Uri foto, Ajuste a, int vw, int vh, int[] r)
+            throws Exception {
+        Bitmap f = cargarFoto(c, foto, a, vw, vh);
+        Bitmap b = Bitmap.createBitmap(r[2], r[3], Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(b);
+        cv.drawColor(Color.WHITE);
+        Paint pt = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        cv.drawBitmap(f, null, new RectF(0, 0, r[2], r[3]), pt);
+        f.recycle();
+        return b;
+    }
+
+    /** Un cuadro del video, a los microsegundos pedidos, del tamaño pedido. Null si no se puede. */
+    static Bitmap cuadroDelVideo(Context c, Uri video, long us, int w, int h) {
+        MediaMetadataRetriever mr = new MediaMetadataRetriever();
+        try {
+            mr.setDataSource(c, video);
+            Bitmap b = mr.getFrameAtTime(Math.max(0, us), MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (b == null) return null;
+            Bitmap e = Bitmap.createScaledBitmap(b, w, h, true);
+            if (e != b) b.recycle();
+            return e;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try {
+                mr.release();
+            } catch (Exception ignorada) {
+                // nada
+            }
+        }
+    }
+
+    /**
+     * La imagen para revisar y describir, de ancho w y alto h: o la foto acomodada ocupando todo el
+     * cuadro, o un cuadro del video con la foto encima.
+     */
+    static Bitmap vista(Context c, Uri foto, Video.Info info, Uri video, long iniMs, Ajuste a,
+            int w, int h) throws Exception {
+        if (!a.encima) return componer(c, foto, a, w, h);
+        Bitmap fondo = cuadroDelVideo(c, video, iniMs * 1000, w, h);
+        Bitmap dest = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(dest);
+        if (fondo != null) {
+            cv.drawBitmap(fondo, 0, 0, null);
+            fondo.recycle();
+        } else {
+            cv.drawColor(Color.DKGRAY);
+        }
+        int[] tf = tamanoFoto(c, foto, a, w, h);
+        int[] r = lugarEncima(a, w, h, tf[0], tf[1]);
+        Bitmap f = fotoEncima(c, foto, a, w, h, r);
+        cv.drawBitmap(f, r[0], r[1], null);
+        f.recycle();
+        return dest;
+    }
+
+    /** Dice con palabras dónde y de qué tamaño queda la foto encima del video. */
+    static String comoQuedaEncima(Context c, Uri foto, Video.Info info, Ajuste a) throws Exception {
+        int[] t = tamanoVisto(info);
+        int[] tf = tamanoFoto(c, foto, a, t[0], t[1]);
+        int[] r = lugarEncima(a, t[0], t[1], tf[0], tf[1]);
+        int ancho = Math.round(100f * r[2] / t[0]);
+        int alto = Math.round(100f * r[3] / t[1]);
+        int area = Math.round(100f * r[2] * r[3] / ((float) t[0] * t[1]));
+        StringBuilder s = new StringBuilder("La foto va encima del video, ")
+                .append(NOMBRES_POSICION[Math.max(0, Math.min(8, a.posicion))].toLowerCase(
+                        java.util.Locale.ROOT))
+                .append(". Ocupa cerca del ").append(ancho).append(" por ciento del ancho y del ")
+                .append(alto).append(" por ciento del alto, en total cerca de ").append(area)
+                .append(" por ciento del cuadro. La imagen del video se sigue viendo alrededor y "
+                        + "detrás de la foto, y el sonido no cambia.");
+        if (area >= 45) {
+            s.append(" La foto tapa casi la mitad de la imagen del video; si quieres ver más del "
+                    + "video, elige un tamaño menor.");
+        }
+        if (Math.max(tf[0], tf[1]) < Math.max(r[2], r[3]) * 2 / 3) {
+            s.append(" La foto es pequeña para este tamaño y puede verse borrosa.");
+        }
+        return s.toString();
+    }
+
+    /** La foto ya lista, en los planos de color del video, y el lugar donde se pega. */
+    private static final class Superpuesta {
+        final int x;
+        final int y;
+        final int ancho;
+        final int alto;
+        final byte[] py;
+        final byte[] pu;
+        final byte[] pv;
+
+        Superpuesta(Context c, Uri foto, Ajuste a, Video.Info info, int w, int h) throws Exception {
+            // Se acomoda como se ve el video y después se gira como está grabado por dentro.
+            final boolean echado = acostado(info.giro);
+            final int vw = echado ? h : w;
+            final int vh = echado ? w : h;
+            int[] tf = tamanoFoto(c, foto, a, vw, vh);
+            int[] r = lugarEncima(a, vw, vh, tf[0], tf[1]);
+            Bitmap visto = fotoEncima(c, foto, a, vw, vh, r);
+            int vuelta = ((360 - info.giro) % 360) / 90; // cuartos de vuelta a la derecha
+            int rx = r[0];
+            int ry = r[1];
+            int rw = r[2];
+            int rh = r[3];
+            if (vuelta == 1) {
+                int nx = vh - ry - rh;
+                int ny = rx;
+                rx = nx;
+                ry = ny;
+                rw = r[3];
+                rh = r[2];
+            } else if (vuelta == 2) {
+                rx = vw - r[0] - rw;
+                ry = vh - r[1] - rh;
+            } else if (vuelta == 3) {
+                int nx = ry;
+                int ny = vw - rx - rw;
+                rx = nx;
+                ry = ny;
+                rw = r[3];
+                rh = r[2];
+            }
+            Bitmap dentro = girar(visto, vuelta * 90);
+            x = rx;
+            y = ry;
+            ancho = rw;
+            alto = rh;
+            py = new byte[ancho * alto];
+            pu = new byte[ancho * alto / 4];
+            pv = new byte[ancho * alto / 4];
+            Video.aYuv(dentro, ancho, alto, new int[ancho * alto], py, pu, pv);
+            dentro.recycle();
+        }
+
+        /** Copia base en trabajo y le pega la foto encima. Devuelve trabajo. */
+        Cuadro sobre(Cuadro base, Cuadro trabajo, int w, int h) {
+            System.arraycopy(base.y, 0, trabajo.y, 0, w * h);
+            System.arraycopy(base.u, 0, trabajo.u, 0, w * h / 4);
+            System.arraycopy(base.v, 0, trabajo.v, 0, w * h / 4);
+            for (int j = 0; j < alto; j++) {
+                System.arraycopy(py, j * ancho, trabajo.y, (y + j) * w + x, ancho);
+            }
+            int cw = w / 2;
+            int bw = ancho / 2;
+            for (int j = 0; j < alto / 2; j++) {
+                int origen = j * bw;
+                int destino = (y / 2 + j) * cw + x / 2;
+                System.arraycopy(pu, origen, trabajo.u, destino, bw);
+                System.arraycopy(pv, origen, trabajo.v, destino, bw);
+            }
+            return trabajo;
+        }
     }
 
     // ---------- Guardar el video ----------
@@ -421,12 +631,20 @@ final class FotoEnVideo {
             s.h = h;
 
             // La foto se acomoda como se ve el video y después se gira como está grabado por dentro.
-            boolean acostado = acostado(info.giro);
-            Bitmap visto = componer(c, foto, ajuste, acostado ? h : w, acostado ? w : h);
-            Bitmap dentro = girar(visto, (360 - info.giro) % 360);
-            Cuadro cuadroFoto = new Cuadro(w, h);
-            Video.aYuv(dentro, w, h, new int[w * h], cuadroFoto.y, cuadroFoto.u, cuadroFoto.v);
-            dentro.recycle();
+            final boolean encima = ajuste.encima;
+            Cuadro cuadroFoto = null;
+            Superpuesta superpuesta = null;
+            final Cuadro trabajo = encima ? new Cuadro(w, h) : null;
+            if (encima) {
+                superpuesta = new Superpuesta(c, foto, ajuste, info, w, h);
+            } else {
+                boolean acostado = acostado(info.giro);
+                Bitmap visto = componer(c, foto, ajuste, acostado ? h : w, acostado ? w : h);
+                Bitmap dentro = girar(visto, (360 - info.giro) % 360);
+                cuadroFoto = new Cuadro(w, h);
+                Video.aYuv(dentro, w, h, new int[w * h], cuadroFoto.y, cuadroFoto.u, cuadroFoto.v);
+                dentro.recycle();
+            }
 
             s.enc.start();
             temporal.delete();
@@ -489,14 +707,17 @@ final class FotoEnVideo {
                         }
                         // En videos con pocos cuadros, el cambio se pone justo en el momento marcado.
                         if (antes >= 0 && antes < iniUs && pts > iniUs && iniUs < finUs) {
-                            s.poner(cuadroFoto, iniUs, can);
+                            s.poner(encima ? superpuesta.sobre(anterior, trabajo, w, h) : cuadroFoto,
+                                    iniUs, can);
                             conFoto++;
                         }
                         if (antes >= 0 && finUs < pts && antes < finUs) {
                             // La imagen que correspondía al terminar el tramo.
                             s.poner(anterior, finUs, can);
                         }
-                        s.poner(dentroDelTramo ? cuadroFoto : actual, pts, can);
+                        s.poner(!dentroDelTramo ? actual
+                                : encima ? superpuesta.sobre(actual, trabajo, w, h) : cuadroFoto,
+                                pts, can);
                         if (dentroDelTramo) conFoto++;
                         Cuadro cambio = anterior;
                         anterior = actual;
@@ -520,7 +741,7 @@ final class FotoEnVideo {
             if (antes < 0) throw new Exception("No pude leer ningún cuadro del video.");
             // El tramo empieza después del último cuadro: se pone la foto en ese momento.
             if (antes < iniUs && iniUs < durUs) {
-                s.poner(cuadroFoto, iniUs, can);
+                s.poner(encima ? superpuesta.sobre(anterior, trabajo, w, h) : cuadroFoto, iniUs, can);
                 conFoto++;
             }
             if (conFoto == 0) {
