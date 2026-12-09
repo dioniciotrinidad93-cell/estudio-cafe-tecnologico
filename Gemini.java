@@ -351,6 +351,26 @@ final class Gemini {
         return generar(clave, modelos, partes, 90, can);
     }
 
+    /**
+     * Describe un cuadro de video con una imagen y su texto encima (versión 1.9): qué texto se lee,
+     * dónde queda, si se lee bien y qué se ve de la imagen, pensando en una persona ciega.
+     */
+    static String describirConTexto(Context c, Uri u, String clave, String[] modelos, int idioma,
+            Audio.Cancelado can) throws Exception {
+        byte[] jpg = Video.jpeg(c, u, 1280);
+        String p = "Esto es un cuadro de un video: una imagen con un texto escrito encima. Descríbelo en "
+                + lenguaDe(idioma) + ", pensando en una persona ciega que quiere comprobar cómo quedó. "
+                + "Di, en este orden: 1) qué dice exactamente el texto; 2) dónde está (arriba, en el "
+                + "centro o abajo) y qué tan grande se ve; 3) si se lee con claridad sobre lo que hay "
+                + "detrás, por el color y el contraste, y si tapa algo importante de la imagen; 4) qué "
+                + "muestra la imagen en general, en pocas frases. No identifiques a nadie por su rostro "
+                + "y no inventes lo que no se ve. Responde en texto plano, sin Markdown ni listas.";
+        JSONArray partes = new JSONArray();
+        partes.put(texto(p));
+        partes.put(datos("image/jpeg", jpg));
+        return generar(clave, modelos, partes, 90, can);
+    }
+
     // ---------- Conversar sobre una imagen ----------
 
     /**

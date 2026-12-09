@@ -191,6 +191,8 @@ public class MainActivity extends Activity {
     private boolean vdTrans = false;
     private int vdTransTipo = 0;
     private int vdTransVol = 40;
+    /** Volumen del audio del video con imágenes, en por ciento del original (versión 1.9). */
+    private int vdVolPct = 100;
     private int vdZoomGlobal = 0;
     private String vdProyecto = "";
 
@@ -200,6 +202,8 @@ public class MainActivity extends Activity {
     private long trMarcos;
     private int trIdioma = 0;
     private boolean trHablantes = false;
+    /** Marcar el tiempo de cada tramo de la transcripción (versión 1.9). */
+    private boolean trTiempos = false;
     private String trNombreSalida = "Transcripción";
     private final StringBuilder trParcial = new StringBuilder();
     private String trFalla;
@@ -872,23 +876,90 @@ public class MainActivity extends Activity {
 
     private void elegirArchivo(final int pedido, final String tipo, final boolean varios,
             final Consumer<List<Uri>> alElegir) {
-        if (!"audio/*".equals(tipo)) {
+        final boolean esAudio = "audio/*".equals(tipo);
+        final boolean esVideo = "video/*".equals(tipo);
+        if (!esAudio && !esVideo) {
             elegirEnArchivos(pedido, tipo, varios, alElegir);
             return;
         }
-        // Desde la versión 1.3 un audio también se puede elegir de la lista de audios del teléfono.
+        // Desde la versión 1.9, lo que la aplicación guardó hace poco se elige sin buscarlo en las
+        // carpetas.
+        final List<Recientes.Pieza> recientes = Recientes.lista(this, esVideo);
+        final List<String> opciones = new ArrayList<>();
+        final List<Integer> acciones = new ArrayList<>(); // 0 recientes, 1 lista de audios, 2 archivos
+        if (!recientes.isEmpty()) {
+            opciones.add(esVideo ? "Videos que guardó esta aplicación hace poco"
+                    : "Audios que guardó esta aplicación hace poco");
+            acciones.add(0);
+        }
+        if (esAudio) {
+            // Desde la versión 1.3 un audio también se puede elegir de la lista de audios del teléfono.
+            opciones.add("Lista de audios del teléfono: todos o por carpetas");
+            acciones.add(1);
+        }
+        opciones.add("Archivos: las carpetas del teléfono");
+        acciones.add(2);
+        if (opciones.size() == 1) {
+            elegirEnArchivos(pedido, tipo, varios, alElegir);
+            return;
+        }
+        final Runnable alternativa = () -> elegirEnArchivos(pedido, tipo, varios, alElegir);
         new AlertDialog.Builder(this)
-                .setTitle("¿De dónde quieres elegir " + (varios ? "los audios?" : "el audio?"))
-                .setItems(new String[] {"Lista de audios del teléfono: todos o por carpetas",
-                    "Archivos: las carpetas del teléfono"}, (d, cual) -> {
-                        if (cual == 0) {
-                            abrirListaAudios(varios, alElegir,
-                                    () -> elegirEnArchivos(pedido, tipo, varios, alElegir));
-                        } else {
-                            elegirEnArchivos(pedido, tipo, varios, alElegir);
-                        }
-                    })
+                .setTitle("¿De dónde quieres elegir " + (esVideo ? (varios ? "los videos?" : "el video?")
+                        : (varios ? "los audios?" : "el audio?")))
+                .setItems(opciones.toArray(new String[0]), (d, cual) -> {
+                    int accion = acciones.get(cual);
+                    if (accion == 0) {
+                        elegirReciente(recientes, esVideo, varios, alElegir, alternativa);
+                    } else if (accion == 1) {
+                        abrirListaAudios(varios, alElegir, alternativa);
+                    } else {
+                        alternativa.run();
+                    }
+                })
                 .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    /** Elige entre los archivos que guardó la aplicación hace poco, del más nuevo al más antiguo. */
+    private void elegirReciente(final List<Recientes.Pieza> lista, final boolean video,
+            final boolean varios, final Consumer<List<Uri>> alElegir, final Runnable otraForma) {
+        final String[] nombres = new String[lista.size()];
+        for (int i = 0; i < nombres.length; i++) {
+            Recientes.Pieza p = lista.get(i);
+            nombres[i] = p.nombre + ", " + Recientes.hace(p.cuando);
+        }
+        final String titulo = video ? "Videos guardados hace poco" : "Audios guardados hace poco";
+        if (!varios) {
+            new AlertDialog.Builder(this)
+                    .setTitle(titulo)
+                    .setItems(nombres, (d, cual) -> {
+                        List<Uri> uno = new ArrayList<>();
+                        uno.add(lista.get(cual).uri);
+                        alElegir.accept(uno);
+                    })
+                    .setNegativeButton("Cancelar", null)
+                    .setNeutralButton("Buscar en archivos", (d, w) -> otraForma.run())
+                    .show();
+            return;
+        }
+        final boolean[] marcados = new boolean[nombres.length];
+        new AlertDialog.Builder(this)
+                .setTitle(titulo + ". Marca los que quieras")
+                .setMultiChoiceItems(nombres, marcados, (d, cual, m) -> marcados[cual] = m)
+                .setPositiveButton("Listo", (d, w) -> {
+                    List<Uri> elegidos = new ArrayList<>();
+                    for (int i = 0; i < marcados.length; i++) {
+                        if (marcados[i]) elegidos.add(lista.get(i).uri);
+                    }
+                    if (elegidos.isEmpty()) {
+                        aviso("No marcaste ningún archivo.");
+                    } else {
+                        alElegir.accept(elegidos);
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .setNeutralButton("Buscar en archivos", (d, w) -> otraForma.run())
                 .show();
     }
 
@@ -2258,6 +2329,74 @@ public class MainActivity extends Activity {
             });
         }
         vdBloqueFragmento(refrescar);
+        if (hay) vdBloqueVolumen();
+    }
+
+    // ----- Volumen del audio del video con imágenes (versión 1.9, sugerencia de Ralbert) -----
+
+    private String vdTextoVolumen() {
+        return "Volumen del audio: " + vdVolPct + " por ciento"
+                + (vdVolPct == 100 ? ", sin cambio." : ", " + Volumen.describir(vdVolPct / 100.0) + ".");
+    }
+
+    private void vdBloqueVolumen() {
+        encabezado("Volumen del audio");
+        texto("Si el audio suena bajo o demasiado fuerte en el video, cámbialo aquí antes de crearlo, "
+                + "sin tener que crear el video y volver a subirlo. Por encima del 100 por ciento, un "
+                + "limitador evita que el sonido se distorsione. Antes de crear el video puedes "
+                + "escuchar 20 segundos con el nuevo volumen.");
+        final TextView estado = texto(vdTextoVolumen());
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        final int[] pasos = {-50, -10, 10, 50};
+        final String[] nombres = {"Bajar el volumen 50 puntos", "Bajar el volumen 10 puntos",
+            "Subir el volumen 10 puntos", "Subir el volumen 50 puntos"};
+        for (int k = 0; k < pasos.length; k++) {
+            final int paso = pasos[k];
+            boton(nombres[k], () -> {
+                vdVolPct = entre(vdVolPct + paso, 10, 400);
+                estado.setText(vdTextoVolumen());
+            });
+        }
+        boton("Volver al volumen original", () -> {
+            vdVolPct = 100;
+            estado.setText(vdTextoVolumen());
+        });
+        boton("Escuchar 20 segundos con este volumen", () -> vdEscucharVolumen(true, estado));
+        boton("Escuchar 20 segundos con el volumen original", () -> vdEscucharVolumen(false, estado));
+    }
+
+    private void vdEscucharVolumen(final boolean conCambio, final TextView estado) {
+        final File pcm = vdAudioPcm;
+        if (pcm == null) return;
+        detenerVista();
+        if (tts != null) tts.stop();
+        final int id = pantallaId;
+        final double g = conCambio ? vdVolPct / 100.0 : 1.0;
+        estado.setText("Preparando la vista previa.");
+        new Thread(() -> {
+            short[] datos = null;
+            String error = null;
+            try {
+                datos = Volumen.vistaPrevia(pcm, g, g > 1.0, 0, 20);
+            } catch (Throwable e) {
+                error = textoError(e);
+            }
+            final short[] d = datos;
+            final String falla = error;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                if (falla != null) {
+                    estado.setText(falla);
+                    return;
+                }
+                estado.setText(conCambio ? vdTextoVolumen() + " Escuchando con este volumen."
+                        : "Escuchando con el volumen original.");
+                reproducir(d, () -> {
+                    if (id != pantallaId) return;
+                    estado.setText(vdTextoVolumen() + " Terminó la vista previa.");
+                });
+            });
+        }).start();
     }
 
     private void vdBloqueImagenes(final Runnable refrescar) {
@@ -2373,6 +2512,83 @@ public class MainActivity extends Activity {
                 atras);
     }
 
+    private Runnable vdTareaTexto = null;
+
+    /** Calcula en segundo plano la vista previa de la imagen con su texto y explica cómo queda. */
+    private void vdRevisarTexto(final Video.Imagen im, final TextView estado, final ImageView vista) {
+        if (estado == null || vista == null) return;
+        final int formato = vdFormato;
+        final int ligero = Math.max(1, vdModo());
+        final int encuadre = vdEncuadre;
+        final int filtro = vdFiltro;
+        final int vineta = vdVineta;
+        final int id = pantallaId;
+        new Thread(() -> {
+            String t;
+            Bitmap b = null;
+            try {
+                t = Video.comoQuedaTexto(im, formato, ligero);
+                b = Video.vistaImagen(this, im, formato, ligero, encuadre, filtro, vineta);
+            } catch (Throwable e) {
+                Registro.error("revisar el texto de una imagen", e);
+                t = "No pude preparar la vista previa. " + textoError(e);
+            }
+            final String s = t;
+            final Bitmap listo = b;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                estado.setText(s);
+                if (listo != null) {
+                    vista.setImageBitmap(listo);
+                    vista.setContentDescription("Vista previa de la imagen con su texto. " + s);
+                }
+            });
+        }).start();
+    }
+
+    /** Le pide a Gemini que describa la imagen tal como queda con su texto encima. */
+    private void vdDescribirTexto(final int idx, final Runnable volverAqui) {
+        final Video.Imagen im = vdImagenes.get(idx);
+        if (im.rotulo == null || im.rotulo.trim().isEmpty()) {
+            aviso("Esta imagen todavía no tiene texto. Escribe uno y vuelve a intentarlo.");
+            guia("Esta imagen todavía no tiene texto.");
+            return;
+        }
+        final String clave = claveGemini();
+        final int idioma = prefs.getInt("desc_idioma", 0);
+        final int formato = vdFormato;
+        final int ligero = vdModo();
+        final int encuadre = vdEncuadre;
+        final int filtro = vdFiltro;
+        final int vineta = vdVineta;
+        final File jpg = cache("imagen_texto_vista.jpg");
+        final String[] resultado = new String[1];
+        trabajar("Describiendo cómo queda el texto",
+                "Estoy enviando la vista previa a Gemini. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        Bitmap b = Video.vistaImagen(this, im, formato, ligero, encuadre, filtro,
+                                vineta);
+                        try (FileOutputStream os = new FileOutputStream(jpg)) {
+                            b.compress(Bitmap.CompressFormat.JPEG, 90, os);
+                        }
+                        b.recycle();
+                        String[] modelos = Gemini.orden(clave, true);
+                        resultado[0] = Gemini.describirConTexto(this, Uri.fromFile(jpg), clave,
+                                modelos, idioma, c);
+                        p.porcentaje(100);
+                    } finally {
+                        jpg.delete();
+                    }
+                },
+                () -> {
+                    nuevaPantalla("Así queda el texto en la imagen", volverAqui);
+                    TextView t = texto(resultado[0]);
+                    boton("Volver a ajustar el texto", volverAqui);
+                    enfocarVista(t);
+                }, volverAqui);
+    }
+
     private void vdAgregar(List<Uri> uris, final Runnable refrescar) {
         final List<Video.Imagen> nuevas = new ArrayList<>();
         for (Uri u : uris) {
@@ -2426,6 +2642,9 @@ public class MainActivity extends Activity {
         final Runnable aqui = () -> vdOpcionesImagen(idx, regreso);
         if (im.descripcion != null && !im.descripcion.isEmpty()) {
             texto(im.descripcion);
+            texto("Esta descripción es solo de la foto original, sin el texto, el filtro ni el "
+                    + "zoom. Para comprobar cómo queda el texto sobre la imagen, usa Revisar cómo "
+                    + "queda el texto, más abajo.");
             boton("Describir otra vez", () -> vdDescribir(esta, aqui, aqui));
         } else {
             boton("Describir esta imagen con Gemini", () -> vdDescribir(esta, aqui, aqui));
@@ -2435,11 +2654,27 @@ public class MainActivity extends Activity {
                 + "mientras dura. Si es largo, el tamaño se reduce solo para que quepa. En videos "
                 + "verticales se separa de los bordes para que las plataformas no lo tapen. Déjalo "
                 + "vacío si no quieres texto.");
-        campoMultilinea("Texto de esta imagen", im.rotulo, 300, s -> im.rotulo = s);
-        ciclo("Posición del texto", Video.NOMBRES_ROTULO_POS, () -> im.rotuloPos,
-                v -> im.rotuloPos = v);
-        ciclo("Tamaño del texto", Video.NOMBRES_ROTULO_TAM, () -> im.rotuloTam,
-                v -> im.rotuloTam = v);
+        final TextView[] estadoTexto = new TextView[1];
+        final ImageView[] vistaTexto = new ImageView[1];
+        final Runnable actualizar = () -> vdRevisarTexto(im, estadoTexto[0], vistaTexto[0]);
+        final Runnable programar = () -> {
+            // Al escribir, se espera un momento para no recalcular con cada letra.
+            contenido.removeCallbacks(vdTareaTexto);
+            vdTareaTexto = actualizar;
+            contenido.postDelayed(vdTareaTexto, 800);
+        };
+        campoMultilinea("Texto de esta imagen", im.rotulo, 300, s -> {
+            im.rotulo = s;
+            programar.run();
+        });
+        ciclo("Posición del texto", Video.NOMBRES_ROTULO_POS, () -> im.rotuloPos, v -> {
+            im.rotuloPos = v;
+            actualizar.run();
+        });
+        ciclo("Tamaño del texto", Video.NOMBRES_ROTULO_TAM, () -> im.rotuloTam, v -> {
+            im.rotuloTam = v;
+            actualizar.run();
+        });
         texto("Elige la fuente y los colores del texto. Te aviso si el texto y la franja se parecen "
                 + "demasiado y costaría leerlo. El aspecto exacto de las fuentes puede variar un poco "
                 + "según tu teléfono.");
@@ -2449,24 +2684,31 @@ public class MainActivity extends Activity {
             String a = Video.avisoLegibilidad(im);
             if (!legible[0].getText().toString().equals(a)) legible[0].setText(a);
         };
-        ciclo("Fuente del texto", Video.NOMBRES_FUENTE, () -> im.rotuloFuente,
-                v -> im.rotuloFuente = v);
+        ciclo("Fuente del texto", Video.NOMBRES_FUENTE, () -> im.rotuloFuente, v -> {
+            im.rotuloFuente = v;
+            actualizar.run();
+        });
         texto("La animación del texto empieza justo cuando empieza esta imagen. Con animación, el "
                 + "video se crea con más cuadros y tarda algo más. Si la imagen dura muy poco, la "
                 + "animación se acorta sola.");
-        ciclo("Animación del texto", Video.NOMBRES_ANIM_TEXTO, () -> im.rotuloAnim,
-                v -> im.rotuloAnim = v);
+        ciclo("Animación del texto", Video.NOMBRES_ANIM_TEXTO, () -> im.rotuloAnim, v -> {
+            im.rotuloAnim = v;
+            actualizar.run();
+        });
         ciclo("Color del texto", Video.NOMBRES_COLOR_TEXTO, () -> im.rotuloColor, v -> {
             im.rotuloColor = v;
             revisar.run();
+            actualizar.run();
         });
         casilla("Franja de color detrás del texto, para que se lea mejor", im.rotuloFondo, mk -> {
             im.rotuloFondo = mk;
             revisar.run();
+            actualizar.run();
         });
         ciclo("Color de la franja", Video.NOMBRES_COLOR_FONDO, () -> im.rotuloFondoColor, v -> {
             im.rotuloFondoColor = v;
             revisar.run();
+            actualizar.run();
         });
         legible[0] = texto(Video.avisoLegibilidad(im));
         legible[0].setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -2483,6 +2725,22 @@ public class MainActivity extends Activity {
             aviso("Listo. Todas las imágenes tienen el mismo estilo de texto. Cada una conserva su "
                     + "propio texto.");
         });
+        encabezado("Revisar cómo queda el texto");
+        estadoTexto[0] = texto("");
+        estadoTexto[0].setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        vistaTexto[0] = new ImageView(this);
+        vistaTexto[0].setAdjustViewBounds(true);
+        vistaTexto[0].setMaxHeight(dp(280));
+        vistaTexto[0].setContentDescription("Vista previa de la imagen con su texto");
+        contenido.addView(vistaTexto[0], new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        boton("Revisar cómo queda el texto", actualizar);
+        boton("Describir cómo queda con Gemini",
+                () -> conClave(() -> vdDescribirTexto(idx, aqui), aqui));
+        texto("Al describir con Gemini se envía a Google la imagen de la vista previa, con el texto "
+                + "encima, usando tu clave. Usa una solicitud del cupo de tu clave. La explicación de "
+                + "arriba se actualiza sola cada vez que cambias el texto o su estilo.");
+        actualizar.run();
         encabezado("Zoom");
         ciclo("Zoom de esta imagen", Video.NOMBRES_ZOOM, () -> im.zoom, v -> im.zoom = v);
         if (vdPersonal) {
@@ -2771,7 +3029,9 @@ public class MainActivity extends Activity {
         final boolean trans = vdTrans && imagenes.size() > 1;
         final int tipo = vdTransTipo;
         final int vol = vdTransVol;
+        final int volPct = vdVolPct;
         final String nombre = nombreArchivo(vdNombreSalida, "Video con audio") + ".mp4";
+        final File conVolumen = cache("video_audio_v.pcm");
         final File conSonido = cache("video_audio_t.pcm");
         final File m4a = cache("video_audio.m4a");
         final File solo = cache("video_solo.mp4");
@@ -2786,10 +3046,17 @@ public class MainActivity extends Activity {
                         m4a.delete();
                         solo.delete();
                         fin.delete();
-                        File origen = audio;
+                        File base = audio;
+                        if (volPct != 100) {
+                            conVolumen.delete();
+                            double g = volPct / 100.0;
+                            Volumen.aArchivo(audio, conVolumen, g, g > 1.0, null, c);
+                            base = conVolumen;
+                        }
+                        File origen = base;
                         if (trans) {
                             conSonido.delete();
-                            Audio.agregarTransiciones(audio, conSonido,
+                            Audio.agregarTransiciones(base, conSonido,
                                     momentosDeCambio(dur, total), tipo, vol, escalar(p, 0, 4), c);
                             origen = conSonido;
                         }
@@ -2800,6 +3067,7 @@ public class MainActivity extends Activity {
                         resultado[0] = Audio.guardar(this, fin, nombre, "video/mp4", true);
                         p.porcentaje(100);
                     } finally {
+                        conVolumen.delete();
                         conSonido.delete();
                         m4a.delete();
                         solo.delete();
@@ -4973,9 +5241,10 @@ public class MainActivity extends Activity {
         if (hay) {
             texto("Audio: " + trNombre + ". Dura " + duracion(trMarcos) + ".");
         } else {
-            texto("Todavía no elegiste el audio.");
+            texto("Todavía no elegiste el audio. También puedes elegir un video: se transcribe su "
+                    + "audio.");
         }
-        boton(hay ? "Cambiar el audio" : "Elegir el audio", () ->
+        boton(hay ? "Cambiar el audio o el video" : "Elegir el audio o el video", () ->
                 elegirArchivo(PEDIDO_TRANSCRIPCION, "audio/*", false, uris ->
                         trCargar(uris.get(0), nombreDe(uris.get(0)), refrescar, refrescar)));
     }
@@ -4999,6 +5268,8 @@ public class MainActivity extends Activity {
         ciclo("Idioma del audio", Transcribir.IDIOMAS, () -> trIdioma, v -> trIdioma = v);
         casilla("Marcar quién habla cuando cambie la persona (Hablante 1, Hablante 2...)",
                 trHablantes, m -> trHablantes = m);
+        casilla("Marcar el tiempo de cada tramo, por ejemplo [01:25], para ubicar lo que se dice en "
+                + "el audio o el video", trTiempos, m -> trTiempos = m);
     }
 
     private String trTextoAviso() {
@@ -5031,6 +5302,7 @@ public class MainActivity extends Activity {
         final String clave = claveGemini();
         final int idioma = trIdioma;
         final boolean hablantes = trHablantes;
+        final boolean tiempos = trTiempos;
         final String nombre = nombreArchivo(trNombreSalida, "Transcripción") + ".txt";
         trParcial.setLength(0);
         trFalla = null;
@@ -5043,7 +5315,7 @@ public class MainActivity extends Activity {
                     try {
                         String res;
                         try {
-                            res = Transcribir.transcribir(pcm, mono, clave, idioma, hablantes, p, c,
+                            res = Transcribir.transcribir(pcm, mono, clave, idioma, hablantes, tiempos, p, c,
                                     trParcial);
                         } catch (Audio.Cancelacion e) {
                             throw e;
@@ -6886,6 +7158,7 @@ public class MainActivity extends Activity {
         j.put("trans", vdTrans);
         j.put("transTipo", vdTransTipo);
         j.put("transVol", vdTransVol);
+        j.put("volAudio", vdVolPct);
         j.put("zoomGlobal", vdZoomGlobal);
         j.put("flash", vdFlash);
         j.put("transVis", vdTransVis);
@@ -7040,6 +7313,7 @@ public class MainActivity extends Activity {
             vdTrans = j.optBoolean("trans", false);
             vdTransTipo = entre(j.optInt("transTipo", 0), 0, Audio.NOMBRES_TRANSICION.length - 1);
             vdTransVol = entre(j.optInt("transVol", 40), 10, 100);
+            vdVolPct = entre(j.optInt("volAudio", 100), 10, 400);
             vdZoomGlobal = entre(j.optInt("zoomGlobal", 0), 0, 3);
             vdFlash = entre(j.optInt("flash", 0), 0, Video.NOMBRES_FLASH.length - 1);
             vdTransVis = entre(j.optInt("transVis", 0), 0,

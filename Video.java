@@ -513,6 +513,9 @@ final class Video {
         final String texto;
         final float cx;
         final float cy;
+        /** Cuántas líneas ocupa el texto y si hubo que reducir la letra para que cupiera. */
+        final int lineas;
+        final boolean reducido;
         private final Canvas cv;
         private final StaticLayout lay;
         private final TextPaint tp;
@@ -524,8 +527,10 @@ final class Video {
         private int dibujados = -2;
 
         Rotulo(Bitmap bmp, String texto, StaticLayout lay, TextPaint tp, float margenX, float y,
-                float relleno, RectF franja, Paint fp) {
+                float relleno, RectF franja, Paint fp, boolean reducido) {
             this.bmp = bmp;
+            this.lineas = lay.getLineCount();
+            this.reducido = reducido;
             this.texto = texto;
             this.cv = new Canvas(bmp);
             this.lay = lay;
@@ -779,6 +784,7 @@ final class Video {
         tp.setTypeface(tipografia(im.rotuloFuente));
         StaticLayout lay;
         float relleno;
+        final float tamInicial = tam;
         while (true) {
             tp.setTextSize(tam);
             relleno = im.rotuloFondo ? tam * 0.4f : 0f;
@@ -812,7 +818,77 @@ final class Video {
             fp.setColor(colorFranja(im));
             franja = new RectF(x0, y - relleno, x0 + caja, y + lay.getHeight() + relleno);
         }
-        return new Rotulo(capa, t, lay, tp, margenX, y, relleno, franja, fp);
+        return new Rotulo(capa, t, lay, tp, margenX, y, relleno, franja, fp, tam < tamInicial - 0.5f);
+    }
+
+    // ---------- Vista previa de una imagen con su texto (versión 1.9) ----------
+
+    /**
+     * El cuadro de una imagen tal como se verá en el video: con su encuadre, el filtro, la viñeta y
+     * el texto ya completo. No lleva zoom ni animación, que solo se ven en el video.
+     */
+    static Bitmap vistaImagen(Context c, Imagen im, int formato, int ligero, int encuadre,
+            int filtro, int vineta) throws Exception {
+        int[] t = tamano(formato, ligero);
+        int w = t[0];
+        int h = t[1];
+        Bitmap src = cargar(c, im.uri, Math.max(w, h));
+        Bitmap fondo = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Bitmap dest = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        ColorFilter cf = filtroColor(filtro);
+        Bitmap vig = crearVineta(w, h, vineta);
+        Rotulo rot = rotulo(im, w, h);
+        try {
+            dibujarFondo(src, fondo, w, h, encuadre, cf);
+            dibujarPrimerPlano(src, fondo, dest, w, h, encuadre, 1f, rot, null, cf, vig);
+        } finally {
+            if (rot != null) rot.liberar();
+            src.recycle();
+            fondo.recycle();
+            if (vig != null) vig.recycle();
+        }
+        return dest;
+    }
+
+    private static String nombreLimpio(String s) {
+        int i = s.indexOf(',');
+        return (i > 0 ? s.substring(0, i) : s).trim().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** Explica con palabras cómo queda el texto sobre la imagen, para quien no ve la vista previa. */
+    static String comoQuedaTexto(Imagen im, int formato, int ligero) {
+        int[] t = tamano(formato, ligero);
+        Rotulo r = rotulo(im, t[0], t[1]);
+        if (r == null) {
+            return "Esta imagen todavía no tiene texto. Escribe uno arriba y aquí te explico cómo queda.";
+        }
+        StringBuilder b = new StringBuilder();
+        String lugar = im.rotuloPos == 0 ? "arriba" : (im.rotuloPos == 1 ? "en el centro" : "abajo");
+        String letra = NOMBRES_ROTULO_TAM[limitar(im.rotuloTam, 0, 2)].toLowerCase(java.util.Locale.ROOT);
+        b.append("El texto «").append(r.texto.length() > 80 ? r.texto.substring(0, 80) + "…" : r.texto)
+                .append("» queda ").append(lugar).append(", en ").append(r.lineas)
+                .append(r.lineas == 1 ? " línea" : " líneas").append(", con letra de tamaño ")
+                .append(letra).append(", fuente ")
+                .append(nombreLimpio(NOMBRES_FUENTE[limitar(im.rotuloFuente, 0, NOMBRES_FUENTE.length - 1)]))
+                .append(" y color ")
+                .append(NOMBRES_COLOR_TEXTO[limitar(im.rotuloColor, 0, NOMBRES_COLOR_TEXTO.length - 1)]
+                        .toLowerCase(java.util.Locale.ROOT))
+                .append(". ");
+        if (im.rotuloFondo) {
+            b.append("Detrás lleva una franja ")
+                    .append(NOMBRES_COLOR_FONDO[limitar(im.rotuloFondoColor, 0, NOMBRES_COLOR_FONDO.length - 1)]
+                            .toLowerCase(java.util.Locale.ROOT))
+                    .append(". ");
+        } else {
+            b.append("No lleva franja. ");
+        }
+        if (r.reducido) b.append("La letra se redujo sola para que el texto cupiera. ");
+        b.append(avisoLegibilidad(im));
+        if (im.rotuloAnim != 0) {
+            b.append(" La vista previa muestra el texto ya completo; la animación solo se ve en el video.");
+        }
+        r.liberar();
+        return b.toString();
     }
 
     static boolean hayZoom(List<Imagen> imagenes) {

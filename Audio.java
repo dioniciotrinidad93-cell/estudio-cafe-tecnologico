@@ -1589,6 +1589,7 @@ final class Audio {
             }
             throw e;
         }
+        Recientes.anotar(c, uri, nombreGuardado(c, uri, nombre), video);
         return uri;
     }
 

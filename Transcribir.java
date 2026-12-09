@@ -58,7 +58,7 @@ final class Transcribir {
      * que haya si algo falla a la mitad. Devuelve el texto completo.
      */
     static String transcribir(File pcm44, File mono, String clave, int idioma, boolean hablantes,
-            Audio.Progreso prog, Audio.Cancelado can, StringBuilder acumulado) throws Exception {
+            boolean tiempos, Audio.Progreso prog, Audio.Cancelado can, StringBuilder acumulado) throws Exception {
         aMono16k(pcm44, mono, escalar(prog, 0, 10), can);
         long total = mono.length() / 2;
         if (total < HZ / 2) throw new Exception("El audio es demasiado corto para transcribirlo.");
@@ -71,9 +71,10 @@ final class Transcribir {
             short[] datos = leerMono(mono, lim[i], lim[i + 1]);
             byte[] bytes = aac ? codificarAac(datos) : aWav(datos);
             JSONArray partes = new JSONArray();
-            partes.put(Gemini.texto(instruccion(idioma, hablantes, i + 1, m, acumulado)));
+            partes.put(Gemini.texto(instruccion(idioma, hablantes, tiempos, i + 1, m, acumulado)));
             partes.put(Gemini.datos(aac ? "audio/aac" : "audio/wav", bytes));
             String t = limpiar(Gemini.generar(clave, modelos, partes, 240, can));
+            if (tiempos) t = sumarTiempos(t, lim[i] / HZ, total / HZ >= 3600);
             if (!t.isEmpty()) {
                 if (acumulado.length() > 0) acumulado.append("\n\n");
                 acumulado.append(t);
@@ -87,8 +88,8 @@ final class Transcribir {
         return r;
     }
 
-    private static String instruccion(int idioma, boolean hablantes, int parte, int partes,
-            StringBuilder acumulado) {
+    private static String instruccion(int idioma, boolean hablantes, boolean tiempos, int parte,
+            int partes, StringBuilder acumulado) {
         StringBuilder s = new StringBuilder();
         s.append("Transcribe fielmente este audio ");
         s.append(idioma <= 0 ? "en el idioma en que se habla" : "en " + IDIOMAS_TEXTO[idioma]);
@@ -98,6 +99,13 @@ final class Transcribir {
         if (hablantes) {
             s.append(" Cuando cambie la persona que habla, empieza un párrafo nuevo con la etiqueta ")
                     .append("«Hablante 1:», «Hablante 2:», etc., usando el mismo número para la misma voz.");
+        }
+        if (tiempos) {
+            s.append(" Divide la transcripción en tramos cortos de entre 5 y 20 segundos, cortando en ")
+                    .append("una pausa o al final de una frase. Empieza cada tramo con el momento en que ")
+                    .append("empieza, entre corchetes y en formato [mm:ss] (minutos y segundos), contado ")
+                    .append("desde el principio de este audio, seguido de un espacio y del texto del ")
+                    .append("tramo. Deja una línea en blanco entre un tramo y el siguiente.");
         }
         if (partes > 1) {
             s.append(" Este audio es la parte ").append(parte).append(" de ").append(partes)
@@ -109,6 +117,31 @@ final class Transcribir {
             }
         }
         return s.toString();
+    }
+
+    private static final java.util.regex.Pattern MARCA = java.util.regex.Pattern.compile(
+            "\\[(?:(\\d{1,2}):)?(\\d{1,3}):(\\d{2})\\]");
+
+    /**
+     * Pasa las marcas de tiempo de una parte (contadas desde el principio de esa parte) a tiempo de
+     * toda la grabación, sumando donde empieza la parte. Con más de una hora usa horas.
+     */
+    static String sumarTiempos(String t, long desdeSeg, boolean conHoras) {
+        java.util.regex.Matcher m = MARCA.matcher(t);
+        StringBuffer r = new StringBuffer();
+        while (m.find()) {
+            long h = m.group(1) == null ? 0 : Long.parseLong(m.group(1));
+            long min = Long.parseLong(m.group(2));
+            long seg = Long.parseLong(m.group(3));
+            long total = desdeSeg + h * 3600 + min * 60 + seg;
+            String nueva = conHoras
+                    ? String.format(java.util.Locale.ROOT, "[%d:%02d:%02d]", total / 3600,
+                            (total / 60) % 60, total % 60)
+                    : String.format(java.util.Locale.ROOT, "[%02d:%02d]", total / 60, total % 60);
+            m.appendReplacement(r, java.util.regex.Matcher.quoteReplacement(nueva));
+        }
+        m.appendTail(r);
+        return r.toString();
     }
 
     private static String limpiar(String t) {
