@@ -109,6 +109,10 @@ import java.util.function.LongSupplier;
  * Desde la versión 1.7 las imágenes de un video se pueden sincronizar escuchando el audio y tocando
  * Siguiente foto (sugerencia de Zuleika), con revisión y ajuste de cada cambio, y de un efecto de
  * sonido se puede usar solo una parte.
+ * Desde la versión 2.0 se puede poner texto sobre un video ya terminado (sugerencia de Alexander, de
+ * Colombia), colocar efectos en las pausas de la voz (sugerencia de Fernando, de Argentina), elegir
+ * un fragmento escuchando, y la pantalla de actualizaciones muestra primero la descarga (sugerencia
+ * de Zuleika).
  * El botón Más opciones, arriba a la derecha, trae Salir.
  */
 public class MainActivity extends Activity {
@@ -221,6 +225,8 @@ public class MainActivity extends Activity {
     private int avModo = 0; // 0 reemplazar el audio del video, 1 mezclarlo con el nuevo
     private int avVolOrig = 100;
     private int avVolNuevo = 100;
+    private int avVolMezclando = 30; // volumen del audio nuevo guardado para el modo mezclar
+    private int avVolReemplazando = 100; // y para el modo reemplazar (versión 2.0)
     private int avInicio = 0;
     private boolean avRepetir = false;
     private boolean avDesvanecer = true;
@@ -1384,6 +1390,7 @@ public class MainActivity extends Activity {
         boton("Convertir un video en audio", () -> entrar(this::eaInicio, this::eaManual));
         boton("Recortar un video", () -> entrar(this::rvInicio, this::rvManual));
         boton("Poner una foto en un tramo de un video", () -> entrar(this::fvInicio, this::fvManual));
+        boton("Poner texto sobre un video", () -> entrar(this::txInicio, this::txManual));
         boton("Cambiar la velocidad de un video", () -> entrar(this::svInicio, this::svManual));
         boton("Subir el volumen de un video", () -> entrar(this::voInicio, this::voManual));
         boton("Cambiar el tono del sonido de un video", () -> entrar(this::tvInicio, this::tvManual));
@@ -1738,6 +1745,8 @@ public class MainActivity extends Activity {
                     () -> empezar(this::rvPasoTramo, this::rvManual), this::mostrarMenu));
             boton("Poner una foto en un tramo de este video", () -> fvCargar(u, nombre, info,
                     () -> empezar(this::fvPasoTramo, this::fvManual), this::mostrarMenu));
+            boton("Ponerle texto a este video", () -> txCargar(u, nombre, info,
+                    () -> empezar(this::txPasoTextos, this::txManual), this::mostrarMenu));
             boton("Cambiar la velocidad de este video", () -> svCargar(u, nombre, info,
                     () -> empezar(this::svPasoVelocidad, this::svManual), this::mostrarMenu));
             boton("Subirle el volumen a este video", () -> voCargar(u, nombre, info,
@@ -3614,7 +3623,7 @@ public class MainActivity extends Activity {
         avVideoNombre = nombre;
         avInfo = info;
         avOrigPcm = null;
-        if (!avInfo.audio) avModo = 0;
+        if (!avInfo.audio) avCambiarModo(0);
         avInicio = entre(avInicio, 0, Math.max(0, (int) avInfo.seg - 1));
     }
 
@@ -3640,11 +3649,19 @@ public class MainActivity extends Activity {
         ciclo("Qué hacer con el audio del video", new String[] {
             "Reemplazarlo: solo se oirá el audio nuevo",
             "Conservarlo y mezclar el audio nuevo con él"}, () -> avModo, v -> {
-                avModo = v;
-                if (v == 1 && avVolNuevo == 100) avVolNuevo = 30;
-                else if (v == 0 && avVolNuevo == 30) avVolNuevo = 100;
+                avCambiarModo(v);
                 refrescar.run();
             });
+        texto(avEstadoVolumenes());
+    }
+
+    /** Cada modo recuerda su propio volumen del audio nuevo, para que no se quede en 30. */
+    private void avCambiarModo(int modo) {
+        if (modo == avModo) return;
+        if (avModo == 1) avVolMezclando = avVolNuevo;
+        else avVolReemplazando = avVolNuevo;
+        avModo = modo;
+        avVolNuevo = modo == 1 ? avVolMezclando : avVolReemplazando;
     }
 
     private void avBloqueVolumenes(Runnable alCambiar) {
@@ -3660,25 +3677,35 @@ public class MainActivity extends Activity {
                 () -> avVolNuevo = Math.min(150, avVolNuevo + 5), alCambiar);
     }
 
-    private void avBloqueInicio() {
-        if (!avListo()) return;
+    /** Cuánto duran el video y el audio nuevo, y qué pasará con lo que sobre o falte. */
+    private String avTextoDuraciones() {
         String d = "El video dura " + textoDuracion(Math.round(avInfo.seg)) + ". El audio nuevo dura "
-                + duracion(avNuevoMarcos) + ".";
-        if (avNuevoMarcos + (long) avInicio * Audio.HZ > avTotalMarcos()) {
+                + duracion(avNuevoMarcos) + " y empieza en el segundo " + avInicio + ".";
+        long fin = avNuevoMarcos + (long) avInicio * Audio.HZ;
+        if (fin > avTotalMarcos() + Audio.HZ / 10) {
             d += " El audio nuevo se cortará cuando termine el video.";
+        } else if (fin >= avTotalMarcos() - Audio.HZ / 10) {
+            d += " El audio nuevo llega justo hasta el final del video.";
         } else if (avRepetir) {
-            d += " Como es más corto, se repetirá hasta el final del video.";
+            d += " Como termina antes, se repetirá hasta el final del video.";
         } else {
-            d += " Como es más corto, el resto del video quedará sin el audio nuevo"
+            d += " Como termina antes, el resto del video quedará sin el audio nuevo"
                     + (avMezcla() ? ", solo con su audio original." : ", en silencio.");
         }
-        texto(d);
-        casilla("Repetir el audio nuevo si es más corto que el video", avRepetir, m -> avRepetir = m);
+        return d;
+    }
+
+    private void avBloqueInicio() {
+        if (!avListo()) return;
+        final TextView resumen = texto(avTextoDuraciones());
+        resumen.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        casilla("Repetir el audio nuevo si es más corto que el video", avRepetir, m -> {
+            avRepetir = m;
+            resumen.setText(avTextoDuraciones());
+        });
         casilla("Desvanecer el audio nuevo al empezar y al terminar", avDesvanecer,
                 m -> avDesvanecer = m);
         final int max = Math.max(0, (int) avInfo.seg - 1);
-        final TextView t = texto("El audio nuevo empieza en el segundo " + avInicio + " del video.");
-        t.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         final int[] pasos = {-10, -1, 1, 10};
         final String[] nombres = {"Empezar 10 segundos antes", "Empezar 1 segundo antes",
             "Empezar 1 segundo después", "Empezar 10 segundos después"};
@@ -3686,7 +3713,7 @@ public class MainActivity extends Activity {
             final int paso = pasos[k];
             boton(nombres[k], () -> {
                 avInicio = entre(avInicio + paso, 0, max);
-                t.setText("El audio nuevo empieza en el segundo " + avInicio + " del video.");
+                resumen.setText(avTextoDuraciones());
             });
         }
     }
@@ -4977,6 +5004,9 @@ public class MainActivity extends Activity {
                 + "y dónde termina, en minutos y segundos, como 1:05. Si dejas el final vacío, se usa "
                 + "hasta el final del audio. Con Escuchar el fragmento compruebas el inicio, y con "
                 + "Escuchar el final del fragmento compruebas dónde termina.");
+        // Versión 2.0: además de escribir los tiempos, el fragmento se puede elegir escuchando.
+        boton("Elegir el fragmento escuchando, sin escribir tiempos", () ->
+                fragElegirEscuchando(que, f, destino, alCambiar, refrescar));
         final TextView estado = texto(f.activo()
                 ? "Usas el fragmento que va de " + formatoTiempo(f.ini) + " a "
                 + formatoTiempo(f.fin > 0 ? f.fin : f.marcos) + ". El audio entero dura "
@@ -4984,9 +5014,9 @@ public class MainActivity extends Activity {
                 : "Usas el audio entero, que dura " + duracion(f.marcos) + ".");
         estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         final EditText desde = campoNombre("Desde (minutos:segundos, por ejemplo 1:05)",
-                f.activo() ? formatoTiempo(f.ini) : f.textoIni);
+                f.activo() ? tiempoEscrito(f.ini) : f.textoIni);
         final EditText hasta = campoNombre("Hasta (minutos:segundos, vacío para llegar al final)",
-                f.activo() ? (f.fin > 0 && f.fin < f.marcos ? formatoTiempo(f.fin) : "") : f.textoFin);
+                f.activo() ? (f.fin > 0 && f.fin < f.marcos ? tiempoEscrito(f.fin) : "") : f.textoFin);
         boton("Escuchar el fragmento", () -> {
             long[] r = leerFragmento(f, desde.getText().toString(), hasta.getText().toString(), estado);
             if (r != null) fragEscuchar(f, estado, r[0], r[1], false);
@@ -5000,29 +5030,7 @@ public class MainActivity extends Activity {
             if (r == null) return;
             f.textoIni = desde.getText().toString();
             f.textoFin = hasta.getText().toString();
-            final long ini = r[0];
-            final long fin = r[1];
-            if (ini <= 0 && fin >= f.marcos) {
-                f.ini = 0;
-                f.fin = 0;
-                alCambiar.accept(f.completo, f.marcos);
-                aviso("Usas el audio entero.");
-                refrescar.run();
-                return;
-            }
-            trabajar("Preparando el fragmento",
-                    "Estoy cortando el fragmento del audio. Mantén la aplicación abierta.",
-                    (p, c) -> Audio.recortarPcm(f.completo, destino, ini, fin, p, c),
-                    () -> {
-                        f.ini = ini;
-                        f.fin = fin;
-                        alCambiar.accept(destino, fin - ini);
-                        refrescar.run();
-                        String m = "Listo. Ahora usas el fragmento de " + formatoTiempo(ini) + " a "
-                                + formatoTiempo(fin) + ", que dura " + duracion(fin - ini) + ".";
-                        aviso(m);
-                        guia(m);
-                    }, refrescar);
+            fragAplicar(f, destino, r[0], r[1], alCambiar, refrescar);
         });
         if (f.activo()) {
             boton("Volver a usar el audio entero", () -> {
@@ -5035,6 +5043,73 @@ public class MainActivity extends Activity {
                 refrescar.run();
             });
         }
+    }
+
+    /** Como formatoTiempo, pero con la décima de segundo si la hay, para escribirlo en un cuadro. */
+    private static String tiempoEscrito(long marcos) {
+        long d = Math.round(marcos * 10.0 / Audio.HZ);
+        String t = formatoTiempo(d / 10 * Audio.HZ);
+        return d % 10 == 0 ? t : t + "," + (d % 10);
+    }
+
+    /** Corta el fragmento elegido, o vuelve al audio entero si abarca todo. */
+    private void fragAplicar(final Frag f, final File destino, final long ini, final long fin,
+            final BiConsumer<File, Long> alCambiar, final Runnable refrescar) {
+        if (ini <= 0 && fin >= f.marcos) {
+            f.ini = 0;
+            f.fin = 0;
+            alCambiar.accept(f.completo, f.marcos);
+            aviso("Usas el audio entero.");
+            refrescar.run();
+            return;
+        }
+        trabajar("Preparando el fragmento",
+                "Estoy cortando el fragmento del audio. Mantén la aplicación abierta.",
+                (p, c) -> Audio.recortarPcm(f.completo, destino, ini, fin, p, c),
+                () -> {
+                    f.ini = ini;
+                    f.fin = fin;
+                    alCambiar.accept(destino, fin - ini);
+                    refrescar.run();
+                    String m = "Listo. Ahora usas el fragmento de " + formatoTiempo(ini) + " a "
+                            + formatoTiempo(fin) + ", que dura " + duracion(fin - ini) + ".";
+                    aviso(m);
+                    guia(m);
+                }, refrescar);
+    }
+
+    /** Escuchar el audio, pausar y marcar dónde empieza y dónde termina el fragmento. */
+    private void fragElegirEscuchando(final String que, final Frag f, final File destino,
+            final BiConsumer<File, Long> alCambiar, final Runnable refrescar) {
+        final Marcas m = new Marcas(f.completo, f.marcos);
+        if (f.activo()) {
+            m.ini = f.ini;
+            if (f.fin > 0 && f.fin < f.marcos) m.fin = f.fin;
+            m.pos = f.ini;
+        }
+        nuevaPantalla("Elegir el fragmento escuchando", refrescar);
+        String t = "Escucha " + que + ". Donde quieras que empiece el fragmento, toca Marcar inicio "
+                + "aquí, y donde quieras que termine, Marcar fin aquí. Después toca Usar este "
+                + "fragmento, que está al final de la pantalla.";
+        texto(t);
+        guia(t);
+        bloqueMarcas(m);
+        encabezado("Usar lo marcado");
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Usar este fragmento", () -> {
+            detenerEscucha();
+            long ini = m.desde();
+            long fin = m.hasta();
+            if (fin - ini < Audio.HZ) {
+                estado.setText("El fragmento tiene que durar al menos un segundo.");
+                return;
+            }
+            f.textoIni = "";
+            f.textoFin = "";
+            fragAplicar(f, destino, ini, fin, alCambiar, refrescar);
+        });
+        boton("Cancelar", refrescar);
     }
 
     /** Reproduce hasta 20 segundos del fragmento, desde el principio o los últimos 10 segundos. */
@@ -5308,6 +5383,13 @@ public class MainActivity extends Activity {
         trFalla = null;
         trTexto = null;
         trArchivo = null;
+        final TextView[] avisos = new TextView[1];
+        final java.util.function.Consumer<String> alReintentar = m -> {
+            Registro.evento("Transcripción: " + m);
+            runOnUiThread(() -> {
+                if (avisos[0] != null && avisos[0].getParent() != null) avisos[0].setText(m);
+            });
+        };
         trabajar("Transcribiendo el audio",
                 "Estoy enviando tu audio a Gemini por partes. Puede tardar varios minutos. "
                         + "Mantén la aplicación abierta.",
@@ -5316,7 +5398,7 @@ public class MainActivity extends Activity {
                         String res;
                         try {
                             res = Transcribir.transcribir(pcm, mono, clave, idioma, hablantes, tiempos, p, c,
-                                    trParcial);
+                                    trParcial, alReintentar);
                         } catch (Audio.Cancelacion e) {
                             throw e;
                         } catch (Exception e) {
@@ -5331,6 +5413,8 @@ public class MainActivity extends Activity {
                     }
                 },
                 () -> trResultado(nombre), volverAqui);
+        avisos[0] = texto("");
+        avisos[0].setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
     }
 
     private void trResultado(final String nombre) {
@@ -5394,6 +5478,11 @@ public class MainActivity extends Activity {
                     estado.setText("No pude guardarlo. " + textoError(e));
                 }
             });
+        }
+        if (!texto.isEmpty()) {
+            boton("Copiar la transcripción al portapapeles", () ->
+                    copiarTexto("Transcripción",
+                            cuerpo != null ? cuerpo.getText().toString() : trTexto));
         }
         boton("Transcribir otro audio", () -> {
             trReiniciar();
@@ -5804,7 +5893,9 @@ public class MainActivity extends Activity {
         "Cambiar el tono de un audio: lo hace más agudo o más grave sin cambiar su velocidad, y "
                 + "escuchas antes de guardar una copia.",
         "Cambiar el tono de un video: cambia el tono de su sonido sin volver a comprimir la imagen y "
-                + "guarda una copia."
+                + "guarda una copia.",
+        "Texto sobre un video: escribe sobre un video ya terminado, en los tramos que marques "
+                + "escuchando."
     };
 
     /** Palabras que activan cada comando, sin acentos ni mayúsculas. El primero que coincide gana. */
@@ -5983,6 +6074,9 @@ public class MainActivity extends Activity {
             case 34:
                 entrar(this::tvInicio, this::tvManual);
                 break;
+            case 35:
+                entrar(this::txInicio, this::txManual);
+                break;
             default:
                 pedirSalir();
                 break;
@@ -6074,6 +6168,7 @@ public class MainActivity extends Activity {
         efMarcos = 0;
         efColocados.clear();
         efMarcas = null;
+        stReiniciar();
         efNombreSalida = "Audio con efectos";
     }
 
@@ -6098,6 +6193,7 @@ public class MainActivity extends Activity {
             efMarcos = marcos;
             efColocados.clear();
             efMarcas = null;
+            stReiniciar();
             int punto = nombre.lastIndexOf('.');
             efNombreSalida = (punto > 0 ? nombre.substring(0, punto) : nombre) + " con efectos";
             alTerminar.run();
@@ -6251,6 +6347,9 @@ public class MainActivity extends Activity {
                     efColocar(-1, refrescar, c);
                 }, refrescar));
         boton("Colocar un efecto escribiendo el momento", () -> efColocar(-1, refrescar));
+        if (!efEsVideo) {
+            boton("Colocar efectos sin tapar la voz, buscando las pausas", () -> stPantalla(refrescar));
+        }
         for (int i = 0; i < n; i++) {
             final int idx = i;
             Colocado c = efColocados.get(i);
@@ -6423,6 +6522,237 @@ public class MainActivity extends Activity {
             });
         }
         boton("Cancelar", regreso);
+    }
+
+    // ----- Efectos sin tapar la voz (versión 2.0, sugerencia de Fernando, de Argentina) -----
+
+    private static final int ST_POR_PAGINA = 15;
+    private List<long[]> stPausas; // {inicio, fin} en marcos, o null si hay que buscarlas
+    private File stPausasDe; // el audio en el que se buscaron
+    private int stPagina = 0;
+    private String stEfecto = "";
+    private double stIni = 0; // parte del efecto elegida
+    private double stDur = 0;
+    private File stOriginal; // el audio antes de alargar pausas, o null si no se alargó ninguna
+    private final ArrayList<long[]> stAlargadas = new ArrayList<>(); // {momento, largo}
+
+    private void stReiniciar() {
+        stPausas = null;
+        stPausasDe = null;
+        stPagina = 0;
+        stOriginal = null;
+        stAlargadas.clear();
+    }
+
+    /** Cuántos segundos suena el efecto elegido, o la parte elegida de él. */
+    private double stDuracionEfecto() {
+        File f = new File(efDir(), stEfecto + ".pcm");
+        double total = f.length() / (double) Audio.BYTES_MARCO / Audio.HZ;
+        double d = Math.max(0, total - stIni);
+        return stDur > 0 ? Math.min(stDur, d) : d;
+    }
+
+    private static String stSegundos(double s) {
+        return efDec(s) + (efDec(s).equals("1,0") ? " segundo" : " segundos");
+    }
+
+    private void stBuscar(final Runnable regreso) {
+        final File pcm = efPcm;
+        final List<long[]> halladas = new ArrayList<>();
+        trabajar("Buscando las pausas de la voz",
+                "Estoy escuchando tu audio para encontrar dónde la voz se calla.",
+                (p, c) -> halladas.addAll(Pausas.buscar(pcm, c)),
+                () -> {
+                    stPausas = halladas;
+                    stPausasDe = pcm;
+                    stPagina = 0;
+                    stPantalla(regreso);
+                }, regreso);
+    }
+
+    /** La lista de pausas, para elegir en cuáles va un efecto. */
+    private void stPantalla(final Runnable regreso) {
+        final String[] nombres = efNombres();
+        if (nombres.length == 0) {
+            aviso("Primero agrega efectos a Mis efectos.");
+            return;
+        }
+        if (stPausas == null || !efPcm.equals(stPausasDe)) {
+            stBuscar(regreso);
+            return;
+        }
+        if (!new File(efDir(), stEfecto + ".pcm").exists()) {
+            stEfecto = nombres[0];
+            stIni = 0;
+            stDur = 0;
+        }
+        final Runnable aqui = () -> stPantalla(regreso);
+        nuevaPantalla("Efectos sin tapar la voz", regreso);
+        final double largo = stDuracionEfecto();
+        texto("Efecto elegido: " + stEfecto + ", que suena " + stSegundos(largo)
+                + (stIni > 0 || stDur > 0 ? ", solo una parte" : "") + ".");
+        boton("Elegir otro efecto", () -> new AlertDialog.Builder(this)
+                .setTitle("Elige el efecto")
+                .setItems(nombres, (d, k) -> {
+                    stEfecto = nombres[k];
+                    stIni = 0;
+                    stDur = 0;
+                    aqui.run();
+                })
+                .setNegativeButton("Cancelar", null)
+                .show());
+        boton("Usar solo una parte del efecto", () -> {
+            final Colocado c = new Colocado();
+            c.efecto = stEfecto;
+            c.ini = stIni;
+            c.dur = stDur;
+            efElegirParte(c, () -> {
+                stIni = c.ini;
+                stDur = c.dur;
+                aqui.run();
+            });
+        });
+
+        encabezado("Pausas de la voz");
+        int n = stPausas.size();
+        int caben = 0;
+        for (long[] p : stPausas) {
+            if (stCabe(p, largo)) caben++;
+        }
+        if (n == 0) {
+            texto("No encontré pausas de al menos tres décimas de segundo. Puede que la voz sea "
+                    + "continua o que el audio tenga música o ruido de fondo. Puedes colocar el "
+                    + "efecto escuchando, o poner una pausa con la función Insertar pausas en un "
+                    + "audio.");
+        } else {
+            texto("Encontré " + n + (n == 1 ? " pausa" : " pausas") + ". El efecto elegido cabe en "
+                    + caben + ". Toca una pausa donde cabe para escuchar cómo queda y guardar el "
+                    + "efecto. Si no cabe, puedo alargar esa pausa lo que falte.");
+        }
+        final int paginas = Math.max(1, (n + ST_POR_PAGINA - 1) / ST_POR_PAGINA);
+        stPagina = entre(stPagina, 0, paginas - 1);
+        for (int i = stPagina * ST_POR_PAGINA; i < Math.min(n, (stPagina + 1) * ST_POR_PAGINA); i++) {
+            final long[] p = stPausas.get(i);
+            final double ini = p[0] / (double) Audio.HZ;
+            final double fin = p[1] / (double) Audio.HZ;
+            String ya = "";
+            int puesto = -1;
+            for (int k = 0; k < efColocados.size(); k++) {
+                Colocado c = efColocados.get(k);
+                if (c.seg >= ini - 0.05 && c.seg < fin) {
+                    puesto = k;
+                    ya = ". Ya tiene el efecto " + c.efecto;
+                }
+            }
+            final int ocupada = puesto;
+            final boolean cabe = stCabe(p, largo);
+            boton("Pausa " + (i + 1) + ", en " + textoMomento(p[0]) + ", dura " + stSegundos(fin - ini)
+                    + (ocupada >= 0 ? ya : cabe ? ". Cabe" : ". No cabe, toca para alargarla"), () -> {
+                        if (ocupada >= 0) {
+                            efColocar(ocupada, aqui);
+                        } else if (cabe) {
+                            stColocar(p, aqui);
+                        } else {
+                            stAlargar(p, largo, regreso);
+                        }
+                    });
+        }
+        if (paginas > 1) {
+            texto("Página " + (stPagina + 1) + " de " + paginas + ".");
+            if (stPagina < paginas - 1) {
+                boton("Ver las pausas siguientes", () -> {
+                    stPagina++;
+                    aqui.run();
+                });
+            }
+            if (stPagina > 0) {
+                boton("Ver las pausas anteriores", () -> {
+                    stPagina--;
+                    aqui.run();
+                });
+            }
+        }
+        if (stOriginal != null) {
+            boton("Quitar las pausas que alargué", () -> {
+                stDeshacer();
+                aviso("El audio volvió a su duración original.");
+                aqui.run();
+            });
+        }
+        boton("Terminar y volver a los efectos colocados", regreso);
+    }
+
+    /** El efecto cabe si la pausa dura al menos lo mismo y sobra una décima de margen. */
+    private boolean stCabe(long[] pausa, double largo) {
+        return (pausa[1] - pausa[0]) / (double) Audio.HZ >= largo + 0.1;
+    }
+
+    private void stColocar(long[] pausa, Runnable regreso) {
+        Colocado c = new Colocado();
+        c.efecto = stEfecto;
+        c.ini = stIni;
+        c.dur = stDur;
+        c.seg = pausa[0] / (double) Audio.HZ + 0.05;
+        efColocar(-1, regreso, c);
+    }
+
+    /** Pone silencio en medio de una pausa corta, hasta que quepa el efecto. */
+    private void stAlargar(final long[] pausa, final double largo, final Runnable regreso) {
+        final long falta = Math.round((largo + 0.15) * Audio.HZ) - (pausa[1] - pausa[0]);
+        final Runnable aqui = () -> stPantalla(regreso);
+        new AlertDialog.Builder(this)
+                .setTitle("Alargar la pausa")
+                .setMessage("Se agregan " + stSegundos(falta / (double) Audio.HZ) + " de silencio en "
+                        + "esta pausa para que quepa el efecto. El audio quedará un poco más largo y "
+                        + "tu archivo original no se cambia.")
+                .setPositiveButton("Alargar", (d, w) -> {
+                    final File pcm = efPcm;
+                    final File nuevo = cache("efectos_pausa_" + (stAlargadas.size() % 2) + ".pcm");
+                    final long momento = (pausa[0] + pausa[1]) / 2;
+                    trabajar("Alargando la pausa", "Un momento.",
+                            (p, c) -> Edicion.insertarSilencio(pcm, nuevo, momento, falta, p, c),
+                            () -> {
+                                if (stOriginal == null) stOriginal = pcm;
+                                else if (!pcm.equals(stOriginal)) pcm.delete();
+                                efPcm = nuevo;
+                                efMarcos = nuevo.length() / Audio.BYTES_MARCO;
+                                efMarcas = null;
+                                stAlargadas.add(new long[] {momento, falta});
+                                // Los efectos que iban después se corren lo mismo.
+                                for (Colocado c : efColocados) {
+                                    if (c.seg * Audio.HZ >= momento) c.seg += falta / (double) Audio.HZ;
+                                }
+                                for (long[] o : stPausas) {
+                                    if (o == pausa) {
+                                        o[1] += falta;
+                                    } else if (o[0] >= momento) {
+                                        o[0] += falta;
+                                        o[1] += falta;
+                                    }
+                                }
+                                stPausasDe = nuevo;
+                                stColocar(pausa, aqui);
+                            }, aqui);
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    /** Vuelve al audio sin las pausas alargadas y corre los efectos a su lugar. */
+    private void stDeshacer() {
+        for (int i = stAlargadas.size() - 1; i >= 0; i--) {
+            double momento = stAlargadas.get(i)[0] / (double) Audio.HZ;
+            double largo = stAlargadas.get(i)[1] / (double) Audio.HZ;
+            for (Colocado c : efColocados) {
+                if (c.seg >= momento + largo) c.seg -= largo;
+                else if (c.seg > momento) c.seg = momento;
+            }
+        }
+        if (!efPcm.equals(stOriginal)) efPcm.delete();
+        efPcm = stOriginal;
+        efMarcos = efPcm.length() / Audio.BYTES_MARCO;
+        efMarcas = null;
+        stReiniciar();
     }
 
     // ----- Usar solo una parte de un efecto (versión 1.7) -----
@@ -7595,13 +7925,18 @@ public class MainActivity extends Activity {
     private void mostrarVistaInforme(final Runnable regreso) {
         nuevaPantalla("Revisar el informe", regreso);
         final String informe = Registro.informe(datosTelefonoTexto());
-        texto("Esto es lo que se enviaría. Lo más reciente está al final. Los botones están antes "
-                + "del texto para que no tengas que recorrerlo entero.");
+        texto("Esto es lo que se enviaría. Lo más reciente está primero. Cada anotación está por "
+                + "separado, para que el lector de pantalla pueda recorrerlas una por una.");
         boton("Enviar el informe", () -> enviarInforme(informe));
         boton("Copiar el informe", () -> copiarTexto("Informe de Estudio Café Tecnológico", informe));
         boton("Volver", regreso);
-        TextView t = texto(informe);
-        t.setTextIsSelectable(true);
+        // Un solo texto muy largo no se alcanza a leer con TalkBack: se parte en anotaciones.
+        int corte = informe.indexOf("EVENTOS Y ERRORES");
+        int fin = informe.indexOf('\n', corte);
+        texto(informe.substring(0, fin).trim());
+        for (String entrada : informe.substring(fin + 1).split("\n(?! )")) {
+            if (!entrada.trim().isEmpty()) texto(entrada);
+        }
     }
 
     private void enviarInforme(String informe) {
@@ -7843,17 +8178,34 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** Solo las novedades de la versión más nueva, una frase por elemento. */
+    private static List<String> novedades(String notas) {
+        List<String> l = new ArrayList<>();
+        if (notas == null) return l;
+        // Si las notas traen versiones anteriores, se cortan donde empieza la siguiente.
+        String t = notas.trim().split("\\n\\s*\\n\\s*Versión \\d")[0];
+        for (String linea : t.split("\\n|(?<=[.!?])\\s+(?=\\p{Lu})")) {
+            if (!linea.trim().isEmpty()) l.add(linea.trim());
+        }
+        return l;
+    }
+
     private void mostrarResultadoActualizacion(String[] r) {
         nuevaPantalla("Actualizaciones", this::mostrarMenu);
         if (r[0] != null) {
             texto(r[0]);
             boton("Intentar de nuevo", this::buscarActualizaciones);
         } else if (Long.parseLong(r[1]) > versionCode()) {
+            // Versión 2.0 (sugerencia de Zuleika): primero el botón de descarga y después las
+            // novedades de esa versión, frase por frase.
             texto("Hay una versión nueva: " + r[2] + ". La tuya es la " + versionName() + ".");
-            if (r[3] != null && !r[3].trim().isEmpty()) {
-                texto("Novedades: " + r[3].trim());
+            Button descargar = boton("Descargar la versión " + r[2], () -> abrir(URL_APK));
+            List<String> frases = novedades(r[3]);
+            if (!frases.isEmpty()) {
+                encabezado("Novedades de la versión " + r[2]);
+                for (String frase : frases) texto(frase);
             }
-            boton("Descargar la versión " + r[2], () -> abrir(URL_APK));
+            enfocarVista(descargar);
         } else {
             texto("Tu aplicación está al día. Versión " + versionName() + ".");
         }
@@ -9180,6 +9532,10 @@ public class MainActivity extends Activity {
      */
     private int cvBuscar(String n) {
         boolean video = n.contains("video");
+        if (video && !n.contains("transcrib") && !n.contains("pasar") && !n.contains("audio")
+                && (n.contains("texto") || n.contains("letrero") || n.contains("titulo"))) {
+            return 35;
+        }
         if (!video && (n.contains("pausa") || n.contains("silencio"))) return 28;
         if ((n.contains("foto") || n.contains("imagen"))
                 && (n.contains("tramo") || (video && (n.contains("reemplaz")
@@ -11123,6 +11479,369 @@ public class MainActivity extends Activity {
             fvBloqueAjuste(this::fvManual);
             encabezado("Guardar");
             fvBloqueGuardar(this::fvManual);
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // TEXTO SOBRE UN VIDEO YA TERMINADO (versión 2.0, sugerencia de Alexander, de Colombia)
+    // =====================================================================
+
+    private Uri txUri;
+    private String txNombre;
+    private Video.Info txInfo;
+    private File txPcm; // el sonido del video, o null si no tiene
+    private String txNombreSalida = "Video con texto";
+    private final ArrayList<FotoEnVideo.Letrero> txLetreros = new ArrayList<>();
+
+    private void txCargar(final Uri u, final String nombre, final Video.Info info,
+            final Runnable alTerminar, final Runnable atras) {
+        final File pcm = cache("texto_video.pcm");
+        leerSonido(u, info, pcm, () -> {
+            txUri = u;
+            txNombre = nombre;
+            txInfo = info;
+            txPcm = info.audio ? pcm : null;
+            txLetreros.clear();
+            String base = sinExtension(nombre);
+            txNombreSalida = base.isEmpty() ? "Video con texto" : base + " con texto";
+            alTerminar.run();
+        }, atras);
+    }
+
+    private void txBloqueVideo(final Runnable refrescar) {
+        texto(txUri == null ? "Todavía no elegiste el video." : textoVideo(txNombre, txInfo));
+        boton(txUri == null ? "Elegir el video" : "Cambiar el video", () ->
+                elegirVideo((u, i) -> txCargar(u, nombreDe(u), i, refrescar, refrescar), refrescar));
+    }
+
+    private String txTramo(FotoEnVideo.Letrero l) {
+        return "desde " + rvTiempo(l.iniMs) + " hasta " + rvTiempo(l.finMs);
+    }
+
+    private void txBloqueLista(final Runnable refrescar) {
+        int n = txLetreros.size();
+        texto(n == 0 ? "Todavía no pusiste ningún texto."
+                : "Tienes " + n + (n == 1 ? " texto puesto." : " textos puestos.")
+                + " Toca uno para cambiarlo o quitarlo.");
+        boton("Agregar un texto", () -> {
+            FotoEnVideo.Letrero l = new FotoEnVideo.Letrero();
+            // El estilo del texto anterior se repite, para no elegirlo cada vez.
+            if (!txLetreros.isEmpty()) {
+                l = txLetreros.get(txLetreros.size() - 1).copia();
+                l.estilo.rotulo = "";
+            }
+            l.iniMs = 0;
+            l.finMs = (long) (txInfo.seg * 1000);
+            txEditar(-1, refrescar, l);
+        });
+        for (int i = 0; i < n; i++) {
+            final int idx = i;
+            FotoEnVideo.Letrero l = txLetreros.get(i);
+            String t = l.estilo.rotulo.trim();
+            if (t.length() > 40) t = t.substring(0, 40) + "…";
+            boton("Texto " + (i + 1) + ": " + t + ", " + txTramo(l),
+                    () -> txEditar(idx, refrescar, txLetreros.get(idx).copia()));
+        }
+    }
+
+    /** Escribir un texto, elegir cuándo se ve y cómo. El borrador conserva lo que se va eligiendo. */
+    private void txEditar(final int idx, final Runnable regreso, final FotoEnVideo.Letrero l) {
+        final Runnable aqui = () -> txEditar(idx, regreso, l);
+        final Video.Imagen e = l.estilo;
+        nuevaPantalla(idx < 0 ? "Agregar un texto al video" : "Cambiar un texto del video", regreso);
+        campoMultilinea("Texto que se verá sobre el video", e.rotulo, 200, s -> e.rotulo = s);
+
+        encabezado("Cuándo se ve");
+        texto("Se ve " + txTramo(l) + ". El video dura " + rvTiempo((long) (txInfo.seg * 1000)) + ".");
+        final EditText[] campos = new EditText[2];
+        if (txPcm != null) {
+            boton("Elegir el tramo escuchando", () -> txMarcar(l, aqui));
+        } else {
+            texto("Este video no tiene sonido, así que escribe el inicio y el final como minutos y "
+                    + "segundos, por ejemplo 1:05.");
+            campos[0] = campoNombre("Inicio", rvTiempo(l.iniMs));
+            campos[1] = campoNombre("Final", rvTiempo(l.finMs));
+        }
+
+        encabezado("Cómo se ve");
+        final TextView[] estado = new TextView[1];
+        final ImageView[] vista = new ImageView[1];
+        ciclo("Lugar del texto", Video.NOMBRES_ROTULO_POS, () -> e.rotuloPos, v -> e.rotuloPos = v);
+        ciclo("Tamaño de la letra", Video.NOMBRES_ROTULO_TAM, () -> e.rotuloTam,
+                v -> e.rotuloTam = v);
+        ciclo("Fuente", Video.NOMBRES_FUENTE, () -> e.rotuloFuente, v -> e.rotuloFuente = v);
+        ciclo("Color de la letra", Video.NOMBRES_COLOR_TEXTO, () -> e.rotuloColor,
+                v -> e.rotuloColor = v);
+        casilla("Poner una franja de color detrás del texto", e.rotuloFondo, m -> e.rotuloFondo = m);
+        ciclo("Color de la franja", Video.NOMBRES_COLOR_FONDO, () -> e.rotuloFondoColor,
+                v -> e.rotuloFondoColor = v);
+
+        encabezado("Revisar antes de ponerlo");
+        boton("Revisar cómo queda", () -> {
+            txLeerTiempos(l, campos);
+            txRevisar(l, estado[0], vista[0]);
+        });
+        estado[0] = texto("");
+        estado[0].setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        vista[0] = new ImageView(this);
+        vista[0].setAdjustViewBounds(true);
+        vista[0].setMaxHeight(dp(280));
+        vista[0].setContentDescription("Vista previa del texto sobre el video");
+        contenido.addView(vista[0], new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        boton("Describir cómo queda con Gemini", () -> {
+            txLeerTiempos(l, campos);
+            if (e.rotulo.trim().isEmpty()) {
+                estado[0].setText("Escribe primero el texto.");
+                return;
+            }
+            conClave(() -> txDescribir(l, aqui), aqui);
+        });
+        texto("Al describir con Gemini se envía a Google la imagen de la vista previa, con tu clave.");
+
+        boton("Guardar este texto", () -> {
+            String falta = txLeerTiempos(l, campos);
+            if (falta == null && e.rotulo.trim().isEmpty()) falta = "Escribe el texto.";
+            for (int i = 0; falta == null && i < txLetreros.size(); i++) {
+                FotoEnVideo.Letrero o = txLetreros.get(i);
+                if (i != idx && l.iniMs < o.finMs && o.iniMs < l.finMs) {
+                    falta = "Ese tramo se cruza con el del texto " + (i + 1) + ", que va " + txTramo(o)
+                            + ". Elige otro tramo o cambia aquel texto.";
+                }
+            }
+            if (falta != null) {
+                estado[0].setText(falta);
+                aviso(falta);
+                return;
+            }
+            if (idx >= 0) txLetreros.set(idx, l);
+            else txLetreros.add(l);
+            Collections.sort(txLetreros, (a, b) -> Long.compare(a.iniMs, b.iniMs));
+            regreso.run();
+        });
+        if (idx >= 0) {
+            boton("Quitar este texto", () -> {
+                txLetreros.remove(idx);
+                regreso.run();
+            });
+        }
+        boton("Cancelar", regreso);
+    }
+
+    /** Lee los tiempos escritos, si los hay. Devuelve null o lo que está mal. */
+    private String txLeerTiempos(FotoEnVideo.Letrero l, EditText[] campos) {
+        if (campos[0] == null) return null;
+        long total = (long) (txInfo.seg * 1000);
+        double a = leerTiempo(campos[0].getText().toString());
+        double b = leerTiempo(campos[1].getText().toString());
+        if (a < 0 || b < 0) return "No entendí los tiempos. Escríbelos como 1:05.";
+        long ini = Math.round(a * 1000);
+        long fin = Math.min(Math.round(b * 1000), total);
+        if (fin - ini < 100) return "El final tiene que estar después del inicio.";
+        l.iniMs = ini;
+        l.finMs = fin;
+        return null;
+    }
+
+    private void txMarcar(final FotoEnVideo.Letrero l, final Runnable regreso) {
+        final Marcas m = new Marcas(txPcm, txPcm.length() / Audio.BYTES_MARCO);
+        final long total = (long) (txInfo.seg * 1000);
+        if (l.iniMs > 0) {
+            m.ini = Math.min(m.total, l.iniMs * Audio.HZ / 1000);
+            m.pos = m.ini;
+        }
+        if (l.finMs < total - 100) m.fin = Math.min(m.total, l.finMs * Audio.HZ / 1000);
+        nuevaPantalla("Elegir el tramo del texto escuchando", regreso);
+        String t = "Escucha el video. Marca dónde debe aparecer el texto y dónde debe quitarse. "
+                + "Después toca Usar este tramo, al final de la pantalla.";
+        texto(t);
+        guia(t);
+        bloqueMarcas(m);
+        encabezado("Usar lo marcado");
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Usar este tramo", () -> {
+            detenerEscucha();
+            long ini = m.desde() * 1000 / Audio.HZ;
+            long fin = m.fin < 0 || m.fin >= m.total - Audio.HZ / 10 ? total
+                    : Math.min(total, m.fin * 1000 / Audio.HZ);
+            if (fin - ini < 100) {
+                estado.setText("El tramo es demasiado corto.");
+                return;
+            }
+            l.iniMs = ini;
+            l.finMs = fin;
+            regreso.run();
+        });
+        boton("Cancelar", regreso);
+    }
+
+    private void txRevisar(final FotoEnVideo.Letrero l, final TextView estado, final ImageView vista) {
+        if (l.estilo.rotulo.trim().isEmpty()) {
+            estado.setText("Escribe primero el texto.");
+            return;
+        }
+        final Uri video = txUri;
+        final Video.Info info = txInfo;
+        final FotoEnVideo.Letrero copia = l.copia();
+        final int id = pantallaId;
+        estado.setText("Preparando la vista previa.");
+        new Thread(() -> {
+            String t;
+            Bitmap b = null;
+            try {
+                int[] tam = FotoEnVideo.tamanoVisto(info);
+                t = Video.comoQuedaTextoEn(copia.estilo, tam[0], tam[1]);
+                b = FotoEnVideo.vistaTexto(this, video, copia.iniMs, copia.estilo, tam[0], tam[1]);
+            } catch (Throwable ex) {
+                Registro.error("revisar el texto de un video", ex);
+                t = "No pude preparar la vista previa. " + textoError(ex);
+            }
+            final String s = t;
+            final Bitmap listo = b;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                estado.setText(s);
+                if (listo != null) {
+                    vista.setImageBitmap(listo);
+                    vista.setContentDescription("Vista previa. " + s);
+                }
+            });
+        }).start();
+    }
+
+    private void txDescribir(final FotoEnVideo.Letrero l, final Runnable volverAqui) {
+        final Uri video = txUri;
+        final Video.Info info = txInfo;
+        final FotoEnVideo.Letrero copia = l.copia();
+        final String clave = claveGemini();
+        final int idioma = prefs.getInt("desc_idioma", 0);
+        final File jpg = cache("texto_vista.jpg");
+        final String[] resultado = new String[1];
+        trabajar("Describiendo cómo queda",
+                "Estoy enviando la vista previa a Gemini. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        int[] tam = FotoEnVideo.tamanoVisto(info);
+                        Bitmap b = FotoEnVideo.vistaTexto(this, video, copia.iniMs, copia.estilo,
+                                tam[0], tam[1]);
+                        try (FileOutputStream os = new FileOutputStream(jpg)) {
+                            b.compress(Bitmap.CompressFormat.JPEG, 90, os);
+                        }
+                        b.recycle();
+                        String[] modelos = Gemini.orden(clave, true);
+                        resultado[0] = Gemini.describirYConversar(this, Uri.fromFile(jpg), clave,
+                                modelos, 1, idioma, new JSONArray(), c);
+                        p.porcentaje(100);
+                    } finally {
+                        jpg.delete();
+                    }
+                },
+                () -> {
+                    nuevaPantalla("Así queda el texto en el video", volverAqui);
+                    TextView t = texto(resultado[0]);
+                    boton("Volver al texto", volverAqui);
+                    enfocarVista(t);
+                }, volverAqui);
+    }
+
+    private void txBloqueGuardar(final Runnable volverAqui) {
+        if (txLetreros.isEmpty()) {
+            texto("Agrega al menos un texto para poder guardar el video.");
+            return;
+        }
+        texto("Para escribir sobre la imagen hay que volver a comprimir el video completo: un video "
+                + "largo puede llevar varios minutos. El sonido se conserva y tu video original no "
+                + "se cambia.");
+        final EditText nombre = campoNombre("Nombre del video", txNombreSalida);
+        boton("Guardar el video con el texto", () -> {
+            txNombreSalida = nombre.getText().toString();
+            txExportar(volverAqui);
+        });
+    }
+
+    private void txExportar(final Runnable volverAqui) {
+        final Uri video = txUri;
+        final Video.Info info = txInfo;
+        final File pcm = txPcm;
+        final List<FotoEnVideo.Letrero> letreros = new ArrayList<>();
+        for (FotoEnVideo.Letrero l : txLetreros) letreros.add(l.copia());
+        final String nombre = nombreArchivo(txNombreSalida, "Video con texto") + ".mp4";
+        final File imagen = cache("tx_imagen.mp4");
+        final File m4a = cache("tx_audio.m4a");
+        final File salida = cache("tx_salida.mp4");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Poniendo el texto en el video",
+                "Estoy escribiendo el texto sobre la imagen. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        FotoEnVideo.ponerTextos(this, video, info, letreros, imagen,
+                                escalar(p, 0, 85), c);
+                        boolean copia = info.audio && VideoEdicion.audioCopiable(this, video);
+                        File nuevo = null;
+                        if (pcm != null && !copia) {
+                            Audio.pcmAM4a(pcm, m4a, escalar(p, 85, 93), c);
+                            nuevo = m4a;
+                        }
+                        FotoEnVideo.ponerSonido(this, imagen, video, nuevo, copia, info.giro,
+                                info.seg, salida, c);
+                        resultado[0] = Audio.guardar(this, salida, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        imagen.delete();
+                        m4a.delete();
+                        salida.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre, "", "Cambiar los textos de este video",
+                        () -> empezar(this::txPasoTextos, this::txManual)),
+                volverAqui);
+    }
+
+    private void txInicio() {
+        nuevaPantalla("Poner texto sobre un video", this::mostrarMenu);
+        String t = "Vamos a escribir sobre un video que ya está terminado: títulos, nombres o frases, "
+                + "cada uno en su tramo. Te guiaré en tres pasos: elegir el video, poner los textos "
+                + "marcando escuchando cuándo se ven, y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::txPasoVideo);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void txPasoVideo() {
+        nuevaPantalla("Paso 1: el video para el texto", this::txInicio);
+        guia("Elige el video.");
+        txBloqueVideo(this::txPasoVideo);
+        if (txUri != null) boton("Siguiente: poner los textos", this::txPasoTextos);
+        boton("Atrás", this::txInicio);
+    }
+
+    private void txPasoTextos() {
+        nuevaPantalla("Paso 2: los textos", this::txPasoVideo);
+        guia("Agrega un texto y elige cuándo se ve.");
+        txBloqueLista(this::txPasoTextos);
+        if (!txLetreros.isEmpty()) boton("Siguiente: guardar", this::txPasoGuardar);
+        boton("Atrás", this::txPasoVideo);
+    }
+
+    private void txPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar el video con texto", this::txPasoTextos);
+        guia("Último paso. Escribe el nombre y guarda el video.");
+        txBloqueGuardar(this::txPasoGuardar);
+        boton("Atrás", this::txPasoTextos);
+    }
+
+    private void txManual() {
+        nuevaPantalla("Texto sobre un video, modo manual", this::mostrarMenu);
+        encabezado("Video");
+        txBloqueVideo(this::txManual);
+        if (txUri != null) {
+            encabezado("Textos");
+            txBloqueLista(this::txManual);
+            encabezado("Guardar");
+            txBloqueGuardar(this::txManual);
         }
         boton("Volver al menú", this::mostrarMenu);
     }

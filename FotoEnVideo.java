@@ -20,6 +20,8 @@ import android.net.Uri;
 
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * Cambia la imagen de un tramo de un video por una foto del teléfono, conservando el sonido
@@ -309,6 +311,77 @@ final class FotoEnVideo {
         final byte[] py;
         final byte[] pu;
         final byte[] pv;
+        /** Opacidad de cada punto (0 a 255); null si la capa tapa por completo (versión 2.0). */
+        final byte[] alfa;
+
+        /** Una capa de texto: un cuadro transparente, tal como se ve el video. */
+        Superpuesta(Bitmap capaVista, Video.Info info, int w, int h) throws Exception {
+            Bitmap capa = girar(capaVista, (360 - info.giro) % 360);
+            int[] px = new int[w * h];
+            capa.getPixels(px, 0, w, 0, 0, w, h);
+            capa.recycle();
+            int x0 = w;
+            int y0 = h;
+            int x1 = -1;
+            int y1 = -1;
+            for (int j = 0; j < h; j++) {
+                for (int i = 0; i < w; i++) {
+                    if ((px[j * w + i] >>> 24) == 0) continue;
+                    x0 = Math.min(x0, i);
+                    x1 = Math.max(x1, i);
+                    y0 = Math.min(y0, j);
+                    y1 = Math.max(y1, j);
+                }
+            }
+            if (x1 < 0) throw new Exception("El texto no dejó nada que mostrar. Escribe otro.");
+            x = x0 & ~1;
+            y = y0 & ~1;
+            ancho = Math.min(w - x, ((x1 - x + 2) & ~1));
+            alto = Math.min(h - y, ((y1 - y + 2) & ~1));
+            py = new byte[ancho * alto];
+            pu = new byte[ancho * alto / 4];
+            pv = new byte[ancho * alto / 4];
+            alfa = new byte[ancho * alto];
+            for (int j = 0; j < alto; j++) {
+                for (int i = 0; i < ancho; i++) {
+                    int p = px[(y + j) * w + x + i];
+                    alfa[j * ancho + i] = (byte) (p >>> 24);
+                    py[j * ancho + i] = (byte) (((47 * ((p >> 16) & 255) + 157 * ((p >> 8) & 255)
+                            + 16 * (p & 255) + 128) >> 8) + 16);
+                }
+            }
+            for (int j = 0; j < alto / 2; j++) {
+                for (int i = 0; i < ancho / 2; i++) {
+                    // El color de cada grupo de cuatro puntos pesa según lo opaco que es cada uno.
+                    int r = 0;
+                    int g = 0;
+                    int b = 0;
+                    int peso = 0;
+                    for (int k = 0; k < 4; k++) {
+                        int p = px[(y + 2 * j + k / 2) * w + x + 2 * i + k % 2];
+                        int a = p >>> 24;
+                        r += a * ((p >> 16) & 255);
+                        g += a * ((p >> 8) & 255);
+                        b += a * (p & 255);
+                        peso += a;
+                    }
+                    if (peso > 0) {
+                        r /= peso;
+                        g /= peso;
+                        b /= peso;
+                    }
+                    pu[j * ancho / 2 + i] = (byte) Math.max(16, Math.min(240,
+                            ((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128));
+                    pv[j * ancho / 2 + i] = (byte) Math.max(16, Math.min(240,
+                            ((112 * r - 102 * g - 10 * b + 128) >> 8) + 128));
+                }
+            }
+        }
+
+        private static void mezclar(byte[] origen, int o, byte[] destino, int d, int a) {
+            int v = destino[d] & 255;
+            destino[d] = (byte) ((v * (255 - a) + (origen[o] & 255) * a + 127) / 255);
+        }
 
         Superpuesta(Context c, Uri foto, Ajuste a, Video.Info info, int w, int h) throws Exception {
             // Se acomoda como se ve el video y después se gira como está grabado por dentro.
@@ -342,6 +415,7 @@ final class FotoEnVideo {
                 rh = r[2];
             }
             Bitmap dentro = girar(visto, vuelta * 90);
+            alfa = null;
             x = rx;
             y = ry;
             ancho = rw;
@@ -358,6 +432,26 @@ final class FotoEnVideo {
             System.arraycopy(base.y, 0, trabajo.y, 0, w * h);
             System.arraycopy(base.u, 0, trabajo.u, 0, w * h / 4);
             System.arraycopy(base.v, 0, trabajo.v, 0, w * h / 4);
+            if (alfa != null) {
+                for (int j = 0; j < alto; j++) {
+                    for (int i = 0; i < ancho; i++) {
+                        int a = alfa[j * ancho + i] & 255;
+                        if (a > 0) mezclar(py, j * ancho + i, trabajo.y, (y + j) * w + x + i, a);
+                    }
+                }
+                for (int j = 0; j < alto / 2; j++) {
+                    for (int i = 0; i < ancho / 2; i++) {
+                        int k = 2 * j * ancho + 2 * i;
+                        int a = ((alfa[k] & 255) + (alfa[k + 1] & 255) + (alfa[k + ancho] & 255)
+                                + (alfa[k + ancho + 1] & 255) + 2) / 4;
+                        if (a == 0) continue;
+                        int d = (y / 2 + j) * (w / 2) + x / 2 + i;
+                        mezclar(pu, j * ancho / 2 + i, trabajo.u, d, a);
+                        mezclar(pv, j * ancho / 2 + i, trabajo.v, d, a);
+                    }
+                }
+                return trabajo;
+            }
             for (int j = 0; j < alto; j++) {
                 System.arraycopy(py, j * ancho, trabajo.y, (y + j) * w + x, ancho);
             }
@@ -584,12 +678,154 @@ final class FotoEnVideo {
         }
     }
 
+    /** Qué se pinta en cada momento del video. */
+    private interface Pintor {
+        /** El tramo que corresponde a ese momento, o -1 si el cuadro va como está. */
+        int tramo(long pts);
+
+        /** El cuadro que se guarda en ese tramo. */
+        Cuadro pintar(int tramo, Cuadro base);
+    }
+
+    /** Prepara el pintor cuando ya se sabe el tamaño en que se guardará el video. */
+    private interface Preparar {
+        Pintor para(int w, int h) throws Exception;
+    }
+
     /**
      * Escribe en temporal la imagen del video con la foto puesta entre iniUs y finUs (microsegundos
      * desde el principio; Long.MAX_VALUE para llegar hasta el final). No escribe el sonido.
      */
     static void cambiarImagen(Context c, Uri video, Video.Info info, Uri foto, Ajuste ajuste,
             long iniUs, long finUs, File temporal, Audio.Progreso prog, Audio.Cancelado can)
+            throws Exception {
+        recodificar(c, video, info, new long[] {iniUs, finUs}, (w, h) -> {
+            // La foto se acomoda como se ve el video y después se gira como está grabado por dentro.
+            final boolean encima = ajuste.encima;
+            final Cuadro cuadroFoto;
+            final Superpuesta superpuesta;
+            final Cuadro trabajo = encima ? new Cuadro(w, h) : null;
+            if (encima) {
+                superpuesta = new Superpuesta(c, foto, ajuste, info, w, h);
+                cuadroFoto = null;
+            } else {
+                superpuesta = null;
+                boolean acostado = acostado(info.giro);
+                Bitmap visto = componer(c, foto, ajuste, acostado ? h : w, acostado ? w : h);
+                Bitmap dentro = girar(visto, (360 - info.giro) % 360);
+                cuadroFoto = new Cuadro(w, h);
+                Video.aYuv(dentro, w, h, new int[w * h], cuadroFoto.y, cuadroFoto.u, cuadroFoto.v);
+                dentro.recycle();
+            }
+            return new Pintor() {
+                @Override
+                public int tramo(long pts) {
+                    return pts >= iniUs && pts < finUs ? 0 : -1;
+                }
+
+                @Override
+                public Cuadro pintar(int tramo, Cuadro base) {
+                    return encima ? superpuesta.sobre(base, trabajo, w, h) : cuadroFoto;
+                }
+            };
+        }, temporal, prog, can);
+    }
+
+    // ---------- Texto sobre un video ya terminado (versión 2.0, sugerencia de Alexander) ----------
+
+    /** Un texto con su estilo y el tramo del video en que se ve. */
+    static final class Letrero {
+        long iniMs;
+        long finMs;
+        Video.Imagen estilo = new Video.Imagen();
+
+        Letrero copia() {
+            Letrero l = new Letrero();
+            l.iniMs = iniMs;
+            l.finMs = finMs;
+            l.estilo.rotulo = estilo.rotulo;
+            l.estilo.rotuloPos = estilo.rotuloPos;
+            l.estilo.rotuloTam = estilo.rotuloTam;
+            l.estilo.rotuloFondo = estilo.rotuloFondo;
+            l.estilo.rotuloFuente = estilo.rotuloFuente;
+            l.estilo.rotuloColor = estilo.rotuloColor;
+            l.estilo.rotuloFondoColor = estilo.rotuloFondoColor;
+            return l;
+        }
+    }
+
+    /** La capa transparente con el texto ya completo, o null si no hay texto. */
+    private static Bitmap capaTexto(Video.Imagen estilo, int w, int h) {
+        Video.Rotulo r = Video.rotulo(estilo, w, h);
+        if (r == null) return null;
+        r.dibujar(-1);
+        return r.bmp;
+    }
+
+    /** Un cuadro del video con el texto puesto, para revisarlo y describirlo. */
+    static Bitmap vistaTexto(Context c, Uri video, long iniMs, Video.Imagen estilo, int w, int h) {
+        Bitmap fondo = cuadroDelVideo(c, video, iniMs * 1000, w, h);
+        Bitmap dest = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(dest);
+        if (fondo != null) {
+            cv.drawBitmap(fondo, 0, 0, null);
+            fondo.recycle();
+        } else {
+            cv.drawColor(Color.DKGRAY);
+        }
+        Bitmap capa = capaTexto(estilo, w, h);
+        if (capa != null) {
+            cv.drawBitmap(capa, 0, 0, null);
+            capa.recycle();
+        }
+        return dest;
+    }
+
+    /** Escribe en temporal la imagen del video con cada texto en su tramo. No escribe el sonido. */
+    static void ponerTextos(Context c, Uri video, Video.Info info, List<Letrero> letreros,
+            File temporal, Audio.Progreso prog, Audio.Cancelado can) throws Exception {
+        final int n = letreros.size();
+        final long[] ini = new long[n];
+        final long[] fin = new long[n];
+        final long total = (long) (info.seg * 1000);
+        long[] bordes = new long[2 * n];
+        for (int i = 0; i < n; i++) {
+            Letrero l = letreros.get(i);
+            ini[i] = l.iniMs < 100 ? 0 : l.iniMs * 1000;
+            fin[i] = l.finMs >= total - 100 ? Long.MAX_VALUE : l.finMs * 1000;
+            bordes[2 * i] = ini[i];
+            bordes[2 * i + 1] = fin[i];
+        }
+        Arrays.sort(bordes);
+        recodificar(c, video, info, bordes, (w, h) -> {
+            final Superpuesta[] capas = new Superpuesta[n];
+            boolean acostado = acostado(info.giro);
+            for (int i = 0; i < n; i++) {
+                Bitmap capa = capaTexto(letreros.get(i).estilo, acostado ? h : w, acostado ? w : h);
+                if (capa == null) throw new Exception("Hay un texto vacío.");
+                capas[i] = new Superpuesta(capa, info, w, h);
+            }
+            final Cuadro trabajo = new Cuadro(w, h);
+            return new Pintor() {
+                @Override
+                public int tramo(long pts) {
+                    for (int i = 0; i < n; i++) {
+                        if (pts >= ini[i] && pts < fin[i]) return i;
+                    }
+                    return -1;
+                }
+
+                @Override
+                public Cuadro pintar(int tramo, Cuadro base) {
+                    return capas[tramo].sobre(base, trabajo, w, h);
+                }
+            };
+        }, temporal, prog, can);
+    }
+
+    /** Lee cada cuadro del video, deja que el pintor lo cambie y lo vuelve a codificar. */
+    private static void recodificar(Context c, Uri video, Video.Info info, long[] bordes,
+            Preparar preparar, File temporal, Audio.Progreso prog, Audio.Cancelado can)
             throws Exception {
         MediaExtractor ex = new MediaExtractor();
         MediaCodec dec = null;
@@ -630,21 +866,7 @@ final class FotoEnVideo {
             s.w = w;
             s.h = h;
 
-            // La foto se acomoda como se ve el video y después se gira como está grabado por dentro.
-            final boolean encima = ajuste.encima;
-            Cuadro cuadroFoto = null;
-            Superpuesta superpuesta = null;
-            final Cuadro trabajo = encima ? new Cuadro(w, h) : null;
-            if (encima) {
-                superpuesta = new Superpuesta(c, foto, ajuste, info, w, h);
-            } else {
-                boolean acostado = acostado(info.giro);
-                Bitmap visto = componer(c, foto, ajuste, acostado ? h : w, acostado ? w : h);
-                Bitmap dentro = girar(visto, (360 - info.giro) % 360);
-                cuadroFoto = new Cuadro(w, h);
-                Video.aYuv(dentro, w, h, new int[w * h], cuadroFoto.y, cuadroFoto.u, cuadroFoto.v);
-                dentro.recycle();
-            }
+            final Pintor pintor = preparar.para(w, h);
 
             s.enc.start();
             temporal.delete();
@@ -694,7 +916,6 @@ final class FotoEnVideo {
                     limite = System.currentTimeMillis() + 30000;
                     if (bi.size > 0) {
                         long pts = Math.max(0, bi.presentationTimeUs - origen);
-                        boolean dentroDelTramo = pts >= iniUs && pts < finUs;
                         Image im = dec.getOutputImage(o);
                         if (im == null) {
                             throw new Exception("Este teléfono no permite leer los cuadros de este "
@@ -705,20 +926,17 @@ final class FotoEnVideo {
                         } finally {
                             im.close();
                         }
-                        // En videos con pocos cuadros, el cambio se pone justo en el momento marcado.
-                        if (antes >= 0 && antes < iniUs && pts > iniUs && iniUs < finUs) {
-                            s.poner(encima ? superpuesta.sobre(anterior, trabajo, w, h) : cuadroFoto,
-                                    iniUs, can);
-                            conFoto++;
+                        // En videos con pocos cuadros, cada cambio se pone justo en su momento.
+                        for (long borde : bordes) {
+                            if (antes >= 0 && antes < borde && borde < pts) {
+                                int t0 = pintor.tramo(borde);
+                                s.poner(t0 < 0 ? anterior : pintor.pintar(t0, anterior), borde, can);
+                                if (t0 >= 0) conFoto++;
+                            }
                         }
-                        if (antes >= 0 && finUs < pts && antes < finUs) {
-                            // La imagen que correspondía al terminar el tramo.
-                            s.poner(anterior, finUs, can);
-                        }
-                        s.poner(!dentroDelTramo ? actual
-                                : encima ? superpuesta.sobre(actual, trabajo, w, h) : cuadroFoto,
-                                pts, can);
-                        if (dentroDelTramo) conFoto++;
+                        int ahora = pintor.tramo(pts);
+                        s.poner(ahora < 0 ? actual : pintor.pintar(ahora, actual), pts, can);
+                        if (ahora >= 0) conFoto++;
                         Cuadro cambio = anterior;
                         anterior = actual;
                         actual = cambio;
@@ -739,10 +957,12 @@ final class FotoEnVideo {
                 }
             }
             if (antes < 0) throw new Exception("No pude leer ningún cuadro del video.");
-            // El tramo empieza después del último cuadro: se pone la foto en ese momento.
-            if (antes < iniUs && iniUs < durUs) {
-                s.poner(encima ? superpuesta.sobre(anterior, trabajo, w, h) : cuadroFoto, iniUs, can);
-                conFoto++;
+            // Un tramo que empieza después del último cuadro: se pone en ese momento.
+            for (long borde : bordes) {
+                if (antes < borde && borde < durUs && pintor.tramo(borde) >= 0) {
+                    s.poner(pintor.pintar(pintor.tramo(borde), anterior), borde, can);
+                    conFoto++;
+                }
             }
             if (conFoto == 0) {
                 throw new Exception("En el tramo marcado no quedó ningún cuadro. Alarga la "

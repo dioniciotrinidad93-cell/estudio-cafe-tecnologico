@@ -16,6 +16,7 @@ import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -155,8 +156,18 @@ final class Gemini {
      */
     static String generarContenidos(String clave, String[] modelos, JSONArray contenidos,
             int esperaSeg, Audio.Cancelado can) throws Exception {
+        return generarContenidos(clave, modelos, contenidos, esperaSeg, can, null);
+    }
+
+    /** Igual, y avisa (con una frase) cada vez que hay que reintentar o cambiar de modelo. */
+    static String generarContenidos(String clave, String[] modelos, JSONArray contenidos,
+            int esperaSeg, Audio.Cancelado can, Consumer<String> aviso) throws Exception {
         ErrorGemini ultimo = null;
-        for (String modelo : modelos) {
+        for (int n = 0; n < modelos.length; n++) {
+            String modelo = modelos[n];
+            if (n > 0 && aviso != null && ultimo != null) {
+                aviso.accept("Pruebo con otro modelo de Gemini. " + ultimo.getMessage());
+            }
             boolean pensar = !modelo.startsWith("gemini-2");
             int reintentos = 0;
             while (true) {
@@ -171,7 +182,12 @@ final class Gemini {
                     }
                     if (e.codigo == 429 && !e.diario && reintentos < 2) {
                         reintentos++;
-                        esperar(Math.min(60, Math.max(5, e.espera)), can);
+                        int pausa = Math.min(60, Math.max(5, e.espera));
+                        if (aviso != null) {
+                            aviso.accept("Google pide esperar. Reintento " + reintentos
+                                    + " de 2 en " + pausa + " segundos. No cierres la aplicación.");
+                        }
+                        esperar(pausa, can);
                         continue;
                     }
                     if (e.codigo == 401 || e.codigo == 403 || e.diario) throw e;

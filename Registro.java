@@ -14,6 +14,8 @@ import java.io.RandomAccessFile;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -152,9 +154,30 @@ final class Registro {
         StringBuilder sb = new StringBuilder();
         sb.append("INFORME DE ESTUDIO CAFÉ TECNOLÓGICO\n");
         sb.append(datosTelefono).append("\n\n");
-        sb.append("EVENTOS Y ERRORES (lo más reciente al final)\n");
-        sb.append(registro.isEmpty() ? "Todavía no hay nada anotado.\n" : registro);
+        sb.append("EVENTOS Y ERRORES (lo más reciente primero)\n");
+        if (registro.isEmpty()) {
+            sb.append("Todavía no hay nada anotado.\n");
+        } else {
+            for (String entrada : recientesPrimero(registro)) sb.append(entrada).append('\n');
+        }
         return sb.toString();
+    }
+
+    /**
+     * Las anotaciones del registro, de la más nueva a la más antigua. Las líneas que empiezan con
+     * espacios (la pila de un error) se quedan juntas con su anotación.
+     */
+    static List<String> recientesPrimero(String registro) {
+        List<String> l = new ArrayList<>();
+        for (String linea : registro.split("\n")) {
+            if (linea.startsWith("    ") && !l.isEmpty()) {
+                l.set(l.size() - 1, l.get(l.size() - 1) + "\n" + linea);
+            } else if (!linea.isEmpty()) {
+                l.add(linea);
+            }
+        }
+        Collections.reverse(l);
+        return l;
     }
 
     // ---------- Piezas internas ----------

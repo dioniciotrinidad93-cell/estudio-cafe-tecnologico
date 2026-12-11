@@ -858,7 +858,12 @@ final class Video {
     /** Explica con palabras cómo queda el texto sobre la imagen, para quien no ve la vista previa. */
     static String comoQuedaTexto(Imagen im, int formato, int ligero) {
         int[] t = tamano(formato, ligero);
-        Rotulo r = rotulo(im, t[0], t[1]);
+        return comoQuedaTextoEn(im, t[0], t[1]);
+    }
+
+    /** Igual, para un cuadro de cualquier tamaño, por ejemplo el de un video (versión 2.0). */
+    static String comoQuedaTextoEn(Imagen im, int w, int h) {
+        Rotulo r = rotulo(im, w, h);
         if (r == null) {
             return "Esta imagen todavía no tiene texto. Escribe uno arriba y aquí te explico cómo queda.";
         }
@@ -1339,6 +1344,8 @@ final class Video {
                 mx.writeSampleData(usaV ? tv : ta, buf, bi);
                 e.advance();
             }
+            terminarVideo(mx);
+            iniciado = false;
         } finally {
             try {
                 ev.release();
@@ -1481,6 +1488,17 @@ final class Video {
         return mayor;
     }
 
+    /** Cierra el archivo de video. Si falla, el video quedó mal y no se debe guardar. */
+    private static void terminarVideo(MediaMuxer mx) throws Exception {
+        try {
+            mx.stop();
+        } catch (Exception e) {
+            Registro.error("cerrar el archivo de video", e);
+            throw new Exception("El video no se creó bien y no se guardó. Inténtalo de nuevo; si "
+                    + "vuelve a pasar, prueba con otro video o envía el informe.");
+        }
+    }
+
     /**
      * Pone el audio nuevo (un M4A) en un video del teléfono. El video no se vuelve a codificar: sus
      * cuadros se copian tal cual, así que no pierde calidad y es rápido. segTotal es lo que dura el
@@ -1570,6 +1588,8 @@ final class Video {
                     }
                 }
             }
+            terminarVideo(mx);
+            iniciado = false;
         } finally {
             try {
                 ev.release();

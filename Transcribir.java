@@ -58,7 +58,8 @@ final class Transcribir {
      * que haya si algo falla a la mitad. Devuelve el texto completo.
      */
     static String transcribir(File pcm44, File mono, String clave, int idioma, boolean hablantes,
-            boolean tiempos, Audio.Progreso prog, Audio.Cancelado can, StringBuilder acumulado) throws Exception {
+            boolean tiempos, Audio.Progreso prog, Audio.Cancelado can, StringBuilder acumulado,
+            java.util.function.Consumer<String> aviso) throws Exception {
         aMono16k(pcm44, mono, escalar(prog, 0, 10), can);
         long total = mono.length() / 2;
         if (total < HZ / 2) throw new Exception("El audio es demasiado corto para transcribirlo.");
@@ -73,7 +74,8 @@ final class Transcribir {
             JSONArray partes = new JSONArray();
             partes.put(Gemini.texto(instruccion(idioma, hablantes, tiempos, i + 1, m, acumulado)));
             partes.put(Gemini.datos(aac ? "audio/aac" : "audio/wav", bytes));
-            String t = limpiar(Gemini.generar(clave, modelos, partes, 240, can));
+            String t = limpiar(Gemini.generarContenidos(clave, modelos,
+                    new JSONArray().put(Gemini.turno("user", partes)), 240, can, aviso));
             if (tiempos) t = sumarTiempos(t, lim[i] / HZ, total / HZ >= 3600);
             if (!t.isEmpty()) {
                 if (acumulado.length() > 0) acumulado.append("\n\n");
