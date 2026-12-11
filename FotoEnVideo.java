@@ -55,7 +55,16 @@ final class FotoEnVideo {
 
     static final String[] NOMBRES_MODO = {
         "La foto tapa toda la imagen del video durante el tramo",
-        "La foto va encima de la imagen del video, que se sigue viendo alrededor"};
+        "La foto va encima de la imagen del video, que se sigue viendo alrededor",
+        "La foto va a un lado del video, que se reduce para dejarle sitio"};
+
+    /** Versión 2.1 (sugerencia de Ralbert): de qué lado del cuadro va la foto. */
+    static final String[] NOMBRES_LADO = {"A la izquierda del video", "A la derecha del video",
+        "Arriba del video", "Abajo del video"};
+    /** Cuánto del cuadro ocupa la foto cuando va a un lado. */
+    static final String[] NOMBRES_TAMANO_LADO = {"Pequeña, una cuarta parte del cuadro",
+        "Mediana, un tercio del cuadro", "Grande, la mitad del cuadro",
+        "Muy grande, tres cuartas partes del cuadro"};
 
     /** Cómo se acomoda la foto en el cuadro. */
     static final class Ajuste {
@@ -65,6 +74,8 @@ final class FotoEnVideo {
         boolean encima = false; // versión 1.8: la foto va encima del video, sin taparlo todo
         int tamano = 1; // con encima: ver PORCIENTO_TAMANO
         int posicion = 8; // con encima: ver NOMBRES_POSICION
+        boolean aLado = false; // versión 2.1: la foto va a un lado y el video se reduce
+        int lado = 1; // con aLado: ver NOMBRES_LADO (con tamano para cuánto ocupa)
     }
 
     /** El tamaño de guardado, en la orientación en que el video está grabado por dentro. */
@@ -232,6 +243,129 @@ final class FotoEnVideo {
         return b;
     }
 
+    // ---------- La foto a un lado del video (versión 2.1) ----------
+
+    /**
+     * El reparto del cuadro tal como se ve (ancho vw, alto vh), todo en números pares. Devuelve
+     * {x, y, ancho, alto} de la foto y {x, y, ancho, alto} del video ya reducido.
+     */
+    static int[] lugarLado(Ajuste a, int vw, int vh) {
+        int pct = PORCIENTO_TAMANO[Math.max(0, Math.min(PORCIENTO_TAMANO.length - 1, a.tamano))];
+        int lado = Math.max(0, Math.min(3, a.lado));
+        boolean horizontal = lado < 2;
+        int fx = 0;
+        int fy = 0;
+        int fw = vw;
+        int fh = vh;
+        int rx = 0;
+        int ry = 0;
+        int rw = vw;
+        int rh = vh;
+        if (horizontal) {
+            fw = Math.max(16, Math.min(vw - 16, Math.round(vw * pct / 100f))) & ~1;
+            rw = vw - fw;
+            if (lado == 0) {
+                rx = fw;
+            } else {
+                fx = rw;
+            }
+        } else {
+            fh = Math.max(16, Math.min(vh - 16, Math.round(vh * pct / 100f))) & ~1;
+            rh = vh - fh;
+            if (lado == 2) {
+                ry = fh;
+            } else {
+                fy = rh;
+            }
+        }
+        float s = Math.min((float) rw / vw, (float) rh / vh);
+        int tw = Math.max(16, Math.min(rw, Math.round(vw * s))) & ~1;
+        int th = Math.max(16, Math.min(rh, Math.round(vh * s))) & ~1;
+        int ox = (rx + ((rw - tw) / 2)) & ~1;
+        int oy = (ry + ((rh - th) / 2)) & ~1;
+        return new int[] {fx, fy, fw, fh, ox, oy, tw, th};
+    }
+
+    /** La foto ya puesta en su lado sobre un fondo negro; el video, si se da, va en el suyo. */
+    private static Bitmap lienzoLado(Context c, Uri foto, Ajuste a, int vw, int vh,
+            Bitmap cuadroVideo) throws Exception {
+        int[] l = lugarLado(a, vw, vh);
+        Bitmap dest = Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(dest);
+        cv.drawColor(Color.BLACK);
+        Paint pt = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        Bitmap f = componer(c, foto, a, l[2], l[3]);
+        cv.drawBitmap(f, l[0], l[1], null);
+        f.recycle();
+        if (cuadroVideo != null) {
+            cv.drawBitmap(cuadroVideo, null, new RectF(l[4], l[5], l[4] + l[6], l[5] + l[7]), pt);
+        }
+        return dest;
+    }
+
+    /** Dice con palabras cómo queda la foto a un lado del video. */
+    static String comoQuedaALado(Video.Info info, Ajuste a) throws Exception {
+        int[] t = tamanoVisto(info);
+        int[] l = lugarLado(a, t[0], t[1]);
+        int areaFoto = Math.round(100f * l[2] * l[3] / ((float) t[0] * t[1]));
+        int videoPct = Math.round(100f * l[6] / t[0]);
+        return "La foto va " + NOMBRES_LADO[Math.max(0, Math.min(3, a.lado))].toLowerCase(
+                java.util.Locale.ROOT) + " y ocupa cerca de " + areaFoto + " por ciento del cuadro. "
+                + "El video se reduce a cerca del " + videoPct + " por ciento de su tamaño para "
+                + "caber en el resto, y el sonido no cambia. Las franjas que sobran quedan en negro.";
+    }
+
+    private static int[] aOrigenDesdeVisto(int giro, int sx, int sy, int w, int h) {
+        switch (giro) {
+            case 90:
+                return new int[] {sy, h - 1 - sx};
+            case 180:
+                return new int[] {w - 1 - sx, h - 1 - sy};
+            case 270:
+                return new int[] {w - 1 - sy, sx};
+            default:
+                return new int[] {sx, sy};
+        }
+    }
+
+    private static int[] aVistoDesdeOrigen(int giro, int cx, int cy, int w, int h) {
+        switch (giro) {
+            case 90:
+                return new int[] {h - 1 - cy, cx};
+            case 180:
+                return new int[] {w - 1 - cx, h - 1 - cy};
+            case 270:
+                return new int[] {cy, w - 1 - cx};
+            default:
+                return new int[] {cx, cy};
+        }
+    }
+
+    /**
+     * De dónde sale cada punto del video reducido: pares destino/origen en un plano de w por h
+     * (orientación de guardado). vw y vh son el tamaño visto del cuadro; r, {x, y, ancho, alto} del
+     * video reducido en ese tamaño visto, ya dividido entre el factor del plano.
+     */
+    private static int[][] mapaPlano(int giro, int w, int h, int vw, int vh, int ox, int oy,
+            int tw, int th) {
+        int[] dst = new int[w * h];
+        int[] org = new int[w * h];
+        int n = 0;
+        for (int cy = 0; cy < h; cy++) {
+            for (int cx = 0; cx < w; cx++) {
+                int[] d = aVistoDesdeOrigen(giro, cx, cy, w, h);
+                if (d[0] < ox || d[0] >= ox + tw || d[1] < oy || d[1] >= oy + th) continue;
+                int sx = Math.min(vw - 1, (int) ((long) (d[0] - ox) * vw / tw));
+                int sy = Math.min(vh - 1, (int) ((long) (d[1] - oy) * vh / th));
+                int[] o = aOrigenDesdeVisto(giro, sx, sy, w, h);
+                dst[n] = cy * w + cx;
+                org[n] = o[1] * w + o[0];
+                n++;
+            }
+        }
+        return new int[][] {java.util.Arrays.copyOf(dst, n), java.util.Arrays.copyOf(org, n)};
+    }
+
     /** Un cuadro del video, a los microsegundos pedidos, del tamaño pedido. Null si no se puede. */
     static Bitmap cuadroDelVideo(Context c, Uri video, long us, int w, int h) {
         MediaMetadataRetriever mr = new MediaMetadataRetriever();
@@ -259,6 +393,13 @@ final class FotoEnVideo {
      */
     static Bitmap vista(Context c, Uri foto, Video.Info info, Uri video, long iniMs, Ajuste a,
             int w, int h) throws Exception {
+        if (a.aLado) {
+            int[] l = lugarLado(a, w, h);
+            Bitmap cv = cuadroDelVideo(c, video, iniMs * 1000, l[6], l[7]);
+            Bitmap r = lienzoLado(c, foto, a, w, h, cv);
+            if (cv != null) cv.recycle();
+            return r;
+        }
         if (!a.encima) return componer(c, foto, a, w, h);
         Bitmap fondo = cuadroDelVideo(c, video, iniMs * 1000, w, h);
         Bitmap dest = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -700,6 +841,7 @@ final class FotoEnVideo {
             long iniUs, long finUs, File temporal, Audio.Progreso prog, Audio.Cancelado can)
             throws Exception {
         recodificar(c, video, info, new long[] {iniUs, finUs}, (w, h) -> {
+            if (ajuste.aLado) return pintorALado(c, video, info, foto, ajuste, iniUs, finUs, w, h);
             // La foto se acomoda como se ve el video y después se gira como está grabado por dentro.
             final boolean encima = ajuste.encima;
             final Cuadro cuadroFoto;
@@ -729,6 +871,39 @@ final class FotoEnVideo {
                 }
             };
         }, temporal, prog, can);
+    }
+
+    /** El pintor de la foto a un lado: el video se reduce y la foto ocupa el resto del cuadro. */
+    private static Pintor pintorALado(Context c, Uri video, Video.Info info, Uri foto, Ajuste a,
+            final long iniUs, final long finUs, int w, int h) throws Exception {
+        final boolean acostado = acostado(info.giro);
+        final int vw = acostado ? h : w;
+        final int vh = acostado ? w : h;
+        int[] l = lugarLado(a, vw, vh);
+        Bitmap visto = lienzoLado(c, foto, a, vw, vh, null);
+        Bitmap dentro = girar(visto, (360 - info.giro) % 360);
+        final Cuadro trabajo = new Cuadro(w, h);
+        Video.aYuv(dentro, w, h, new int[w * h], trabajo.y, trabajo.u, trabajo.v);
+        dentro.recycle();
+        final int[][] my = mapaPlano(info.giro, w, h, vw, vh, l[4], l[5], l[6], l[7]);
+        final int[][] mc = mapaPlano(info.giro, w / 2, h / 2, vw / 2, vh / 2, l[4] / 2, l[5] / 2,
+                l[6] / 2, l[7] / 2);
+        return new Pintor() {
+            @Override
+            public int tramo(long pts) {
+                return pts >= iniUs && pts < finUs ? 0 : -1;
+            }
+
+            @Override
+            public Cuadro pintar(int tramo, Cuadro base) {
+                for (int i = 0; i < my[0].length; i++) trabajo.y[my[0][i]] = base.y[my[1][i]];
+                for (int i = 0; i < mc[0].length; i++) {
+                    trabajo.u[mc[0][i]] = base.u[mc[1][i]];
+                    trabajo.v[mc[0][i]] = base.v[mc[1][i]];
+                }
+                return trabajo;
+            }
+        };
     }
 
     // ---------- Texto sobre un video ya terminado (versión 2.0, sugerencia de Alexander) ----------

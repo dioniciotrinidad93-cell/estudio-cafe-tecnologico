@@ -181,6 +181,9 @@ public class MainActivity extends Activity {
     // Estado del video
     private String vdAudioNombre;
     private File vdAudioPcm;
+    /** Versión 2.1 (sugerencia de Zuleika): video solo con imágenes, sin audio. */
+    private boolean vdSinAudio = false;
+    private static final int VD_SEG_SIN_AUDIO = 5;
     private long vdAudioMarcos;
     private final ArrayList<Video.Imagen> vdImagenes = new ArrayList<>();
     private int vdFormato = 0;
@@ -1693,9 +1696,29 @@ public class MainActivity extends Activity {
                 // no todos los proveedores lo permiten; basta con el permiso temporal
             }
         }
+        // Versión 2.1: primero se elige qué hacer con la imagen (describirla o usarla en un video).
+        final int n = uris.size();
+        final Uri primera = uris.get(0);
+        nuevaPantalla("Imagen recibida", this::mostrarMenu);
+        String t = "Recibí " + (n == 1 ? "una imagen" : n + " imágenes") + ". ¿Qué quieres hacer?";
+        texto(t);
+        guia(t);
+        boton("Describir " + (n == 1 ? "esta imagen" : "la primera imagen") + " con Gemini", () -> {
+            dsReiniciar();
+            dsUri = primera;
+            dsNombre = nombreDe(primera);
+            aviso("Imagen elegida: " + dsNombre);
+            empezar(this::dsPasoOpciones, this::dsManual);
+        });
+        boton("Usar " + (n == 1 ? "esta imagen" : "estas imágenes") + " en un video",
+                () -> imagenesCompartidasVideo(uris));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void imagenesCompartidasVideo(final List<Uri> uris) {
         final Runnable seguir = () -> {
             if (!asistente()) vdManual();
-            else if (vdAudioPcm == null) vdPasoAudio();
+            else if (!vdTieneAudio()) vdPasoAudio();
             else vdPasoImagenes();
         };
         final int antes = vdImagenes.size();
@@ -2235,13 +2258,24 @@ public class MainActivity extends Activity {
     // =====================================================================
 
     private double vdTotalSeg() {
+        if (vdSinAudio) {
+            double suma = 0;
+            for (int i = 0; i < vdImagenes.size(); i++) suma += vdSegDe(i);
+            return Math.max(1, suma);
+        }
         return vdAudioMarcos / (double) Audio.HZ;
+    }
+
+    /** Hay con qué crear el video: un audio elegido o la opción de crearlo sin audio. */
+    private boolean vdTieneAudio() {
+        return vdSinAudio || vdAudioPcm != null;
     }
 
     /** Segundos de la imagen i: los que puso la persona, o su parte igual del audio. */
     private int vdSegDe(int i) {
         Video.Imagen im = vdImagenes.get(i);
         if (im.seg > 0) return im.seg;
+        if (vdSinAudio) return VD_SEG_SIN_AUDIO;
         return (int) Math.max(1, Math.round(vdTotalSeg() / Math.max(1, vdImagenes.size())));
     }
 
@@ -2258,7 +2292,7 @@ public class MainActivity extends Activity {
             return d;
         }
         for (int i = 0; i < n; i++) {
-            d[i] = vdPersonal ? vdSegDe(i) : vdTotalSeg() / n;
+            d[i] = (vdPersonal || vdSinAudio) ? vdSegDe(i) : vdTotalSeg() / n;
         }
         return d;
     }
@@ -2267,6 +2301,10 @@ public class MainActivity extends Activity {
         int n = vdImagenes.size();
         if (n == 0) return "Aún no hay imágenes.";
         double total = vdTotalSeg();
+        if (vdSinAudio) {
+            return "Sin audio, cada imagen dura " + VD_SEG_SIN_AUDIO + " segundos, salvo las que "
+                    + "cambies. El video dura " + textoDuracion(Math.round(total)) + ".";
+        }
         if (vdSync) {
             if (!vdSyncValida()) {
                 return "Elegiste sincronizar escuchando, pero todavía no hay una sincronización "
@@ -2306,6 +2344,20 @@ public class MainActivity extends Activity {
     // ----- Bloques -----
 
     private void vdBloqueAudio(final Runnable refrescar) {
+        casilla("Crear el video sin audio, solo con imágenes", vdSinAudio, m -> {
+            vdSinAudio = m;
+            if (m) {
+                vdSync = false;
+                vdTrans = false;
+            }
+            refrescar.run();
+        });
+        if (vdSinAudio) {
+            texto("El video no tendrá sonido. Cada imagen dura " + VD_SEG_SIN_AUDIO + " segundos y "
+                    + "puedes cambiar la duración de cada una en el paso de las imágenes. Quita la "
+                    + "casilla si quieres ponerle un audio.");
+            return;
+        }
         boolean hay = vdAudioPcm != null;
         if (hay) {
             texto("Audio: " + vdAudioNombre + ". " + textoFragmento(vdFrag, vdAudioMarcos));
@@ -2870,6 +2922,16 @@ public class MainActivity extends Activity {
     }
 
     private void vdBloqueDuracion(final Runnable refrescar) {
+        if (vdSinAudio) {
+            texto(vdResumenDuracion());
+            texto("Toca una imagen para cambiar su duración.");
+            vdListaImagenes(refrescar);
+            boton("Poner todas en " + VD_SEG_SIN_AUDIO + " segundos otra vez", () -> {
+                for (Video.Imagen im : vdImagenes) im.seg = 0;
+                refrescar.run();
+            });
+            return;
+        }
         ciclo("Duración de las imágenes", new String[] {"Reparto automático en partes iguales",
                 "Personalizar la duración de cada imagen",
                 "Sincronizar escuchando el audio"}, () -> vdSync ? 2 : (vdPersonal ? 1 : 0), v -> {
@@ -2903,6 +2965,11 @@ public class MainActivity extends Activity {
                                 : (i % 2 == 0 ? 1 : 2)));
                     }
                 });
+        if (!vdSinAudio) vdBloqueSonidoTransicion(refrescar);
+        vdBloqueEfectosVisuales(refrescar);
+    }
+
+    private void vdBloqueSonidoTransicion(final Runnable refrescar) {
         encabezado("Sonido de transición");
         texto("Un sonido corto y suave que suena cada vez que cambia la imagen, para saber el "
                 + "momento exacto del cambio. Se mezcla en el audio del video. Es opcional.");
@@ -2926,6 +2993,9 @@ public class MainActivity extends Activity {
                 texto("Con una sola imagen no hay cambios, así que el sonido no se oirá.");
             }
         }
+    }
+
+    private void vdBloqueEfectosVisuales(final Runnable refrescar) {
         encabezado("Transición visual");
         texto("Un efecto que acompaña el cambio de una imagen a otra: fundido, deslizamiento, "
                 + "cortina, persianas, círculo o zoom. Empieza en el momento exacto del cambio, igual que el sonido de "
@@ -2961,7 +3031,8 @@ public class MainActivity extends Activity {
     private void vdBloqueExportar(final Runnable volverAqui) {
         int n = vdImagenes.size();
         String t = "Se creará un video de " + textoDuracion(Math.round(vdTotalSeg())) + " con " + n
-                + (n == 1 ? " imagen" : " imágenes") + ". Puede tardar varios minutos si el audio es largo.";
+                + (n == 1 ? " imagen" : " imágenes")
+                + (vdSinAudio ? ", sin audio" : "") + ". Puede tardar varios minutos si el video es largo.";
         final int modo = vdModo();
         int[] tam = Video.tamano(vdFormato, modo);
         t += " El video medirá " + tam[0] + " por " + tam[1] + " píxeles"
@@ -3023,6 +3094,7 @@ public class MainActivity extends Activity {
     }
 
     private void vdExportar(final Runnable volverAqui) {
+        final boolean sinAudio = vdSinAudio;
         final File audio = vdAudioPcm;
         final List<Video.Imagen> imagenes = new ArrayList<>(vdImagenes);
         final double total = vdTotalSeg();
@@ -3035,11 +3107,12 @@ public class MainActivity extends Activity {
         final int ligero = vdModo();
         final int filtro = vdFiltro;
         final int vineta = vdVineta;
-        final boolean trans = vdTrans && imagenes.size() > 1;
+        final boolean trans = vdTrans && imagenes.size() > 1 && !sinAudio;
         final int tipo = vdTransTipo;
         final int vol = vdTransVol;
         final int volPct = vdVolPct;
-        final String nombre = nombreArchivo(vdNombreSalida, "Video con audio") + ".mp4";
+        final String nombre = nombreArchivo(vdNombreSalida,
+                sinAudio ? "Video sin audio" : "Video con audio") + ".mp4";
         final File conVolumen = cache("video_audio_v.pcm");
         final File conSonido = cache("video_audio_t.pcm");
         final File m4a = cache("video_audio.m4a");
@@ -3055,6 +3128,14 @@ public class MainActivity extends Activity {
                         m4a.delete();
                         solo.delete();
                         fin.delete();
+                        if (sinAudio) {
+                            Video.crear(this, imagenes, dur, null, total, formato, encuadre, flash,
+                                    transVis, transVisDur, ligero, filtro, vineta, fin, solo,
+                                    escalar(p, 0, 98), c);
+                            resultado[0] = Audio.guardar(this, fin, nombre, "video/mp4", true);
+                            p.porcentaje(100);
+                            return;
+                        }
                         File base = audio;
                         if (volPct != 100) {
                             conVolumen.delete();
@@ -3122,6 +3203,7 @@ public class MainActivity extends Activity {
 
     /** Hay una sincronización completa y todavía sirve para estas imágenes y este audio. */
     private boolean vdSyncValida() {
+        if (vdSinAudio) return false;
         int n = vdImagenes.size();
         if (!vdSync || n < 2 || vdCambios.size() != n - 1) return false;
         double total = vdTotalSeg();
@@ -3453,11 +3535,12 @@ public class MainActivity extends Activity {
     private void vdPasoAudio() {
         nuevaPantalla("Paso 1: el audio del video", this::vdInicio);
         String t = "Elige el audio que sonará en el video. Puede ser un archivo tuyo o la última "
-                + "mezcla que hiciste aquí.";
+                + "mezcla que hiciste aquí. También puedes marcar la casilla para crear el video "
+                + "sin audio, solo con imágenes.";
         texto(t);
         guia(t);
         vdBloqueAudio(this::vdPasoAudio);
-        if (vdAudioPcm != null) boton("Siguiente: elegir las imágenes", this::vdPasoImagenes);
+        if (vdTieneAudio()) boton("Siguiente: elegir las imágenes", this::vdPasoImagenes);
         boton("Atrás", this::vdInicio);
     }
 
@@ -3530,8 +3613,8 @@ public class MainActivity extends Activity {
         vdBloqueAudio(this::vdManual);
         encabezado("Imágenes");
         vdBloqueImagenes(this::vdManual);
-        if (vdAudioPcm == null || vdImagenes.isEmpty()) {
-            texto("Cuando elijas el audio y al menos una imagen, aparecerán los demás ajustes.");
+        if (!vdTieneAudio() || vdImagenes.isEmpty()) {
+            texto("Cuando elijas el audio (o marques crear el video sin audio) y al menos una imagen, aparecerán los demás ajustes.");
             botonRecuperar();
             boton("Abrir un proyecto guardado", this::mostrarProyectos);
             boton("Volver al menú", this::mostrarMenu);
@@ -7174,6 +7257,7 @@ public class MainActivity extends Activity {
     private int gsDuracion = 0; // posición en ElevenLabs.DURACIONES
     private int gsInfluencia = 0; // posición en ElevenLabs.INFLUENCIAS
     private boolean gsReescribir = true;
+    private boolean gsAgregarMis = true; // versión 2.1: guardar también en Mis efectos
     private String gsNombreSalida = "Efecto de sonido";
 
     private String claveEl() {
@@ -7268,6 +7352,7 @@ public class MainActivity extends Activity {
 
     private void gsBloqueEjecutar(final Runnable volverAqui) {
         final EditText nombre = campoNombre("Nombre del archivo", gsNombreSalida);
+        casilla("Agregar también el efecto a Mis efectos", gsAgregarMis, m -> gsAgregarMis = m);
         boton("Crear y guardar el efecto", () -> {
             gsNombreSalida = nombre.getText().toString();
             if (gsDescripcion.trim().isEmpty()) {
@@ -7292,6 +7377,9 @@ public class MainActivity extends Activity {
         final File tmp = cache("efecto_eleven.mp3");
         final Uri[] resultado = new Uri[1];
         final String[] enviado = new String[1];
+        final boolean aMis = gsAgregarMis;
+        final String baseMis = nombreArchivo(gsNombreSalida, "Efecto de sonido");
+        final boolean[] enMis = new boolean[1];
         trabajar("Creando el efecto de sonido",
                 "Estoy pidiendo el efecto a ElevenLabs. Puede tardar unos segundos. Mantén la "
                         + "aplicación abierta.",
@@ -7308,14 +7396,41 @@ public class MainActivity extends Activity {
                         ElevenLabs.generar(claveEl, texto, segundos, influencia, tmp, c);
                         p.porcentaje(85);
                         resultado[0] = Audio.guardar(this, tmp, nombre, "audio/mpeg", false);
+                        if (aMis) {
+                            p.porcentaje(92);
+                            // Si falla, el MP3 ya quedó guardado; solo no entra en Mis efectos.
+                            enMis[0] = efGuardarDesde(resultado[0], baseMis, c) != null;
+                        }
                     } finally {
                         tmp.delete();
                     }
                 },
-                () -> gsResultado(resultado[0], nombre, enviado[0]), volverAqui);
+                () -> gsResultado(resultado[0], nombre, enviado[0], enMis[0], baseMis), volverAqui);
     }
 
-    private void gsResultado(final Uri uri, String nombre, String enviado) {
+    /** Guarda un audio ya hecho en Mis efectos (hilo de fondo). Devuelve el nombre o null si no se pudo. */
+    private String efGuardarDesde(Uri uri, String base, Audio.Cancelado c) throws Audio.Cancelacion {
+        File destino = new File(efDir(), base + ".pcm");
+        int n = 2;
+        while (destino.exists()) destino = new File(efDir(), base + " " + (n++) + ".pcm");
+        try {
+            Audio.decodificar(this, uri, destino, null, c);
+            if (destino.length() / Audio.BYTES_MARCO > EF_MAX_MARCOS) {
+                destino.delete();
+                return null;
+            }
+            return efNombreDe(destino);
+        } catch (Audio.Cancelacion e) {
+            destino.delete();
+            throw e;
+        } catch (Exception e) {
+            destino.delete();
+            return null;
+        }
+    }
+
+    private void gsResultado(final Uri uri, String nombre, String enviado, final boolean enMis,
+            final String baseMis) {
         final String guardado = Audio.nombreGuardado(this, uri, nombre);
         nuevaPantalla("Efecto guardado", this::mostrarMenu);
         String t = "Tu efecto se guardó en la carpeta Música, dentro de la carpeta " + Audio.CARPETA
@@ -7325,7 +7440,25 @@ public class MainActivity extends Activity {
         if (enviado != null && !enviado.isEmpty()) {
             texto("Descripción que se envió a ElevenLabs: " + enviado);
         }
-        texto("Para usarlo en un audio, súbelo en Mis efectos.");
+        if (enMis) {
+            String m = "El efecto también está en Mis efectos, listo para colocarlo en un audio.";
+            texto(m);
+            guia(m);
+        } else {
+            texto("Todavía no está en Mis efectos.");
+            boton("Agregar a Mis efectos", () -> trabajar("Guardando en Mis efectos",
+                    "Estoy guardando el efecto en Mis efectos.",
+                    (p, c) -> {
+                        if (efGuardarDesde(uri, baseMis, c) == null) {
+                            throw new IllegalStateException("No pude leer el efecto.");
+                        }
+                    },
+                    () -> {
+                        aviso("Listo, el efecto está en Mis efectos.");
+                        gsResultado(uri, nombre, enviado, true, baseMis);
+                    },
+                    () -> gsResultado(uri, nombre, enviado, false, baseMis)));
+        }
         boton("Escuchar el efecto", () -> abrirArchivo(uri, "audio/mpeg"));
         boton("Compartir el efecto", () -> compartir(uri, "audio/mpeg"));
         boton("Crear otro efecto", () -> empezar(this::gsPasoDescribir, this::gsManual));
@@ -7476,6 +7609,7 @@ public class MainActivity extends Activity {
         // La dirección del audio se guarda aunque se esté leyendo de nuevo en este momento.
         j.put("audioUri", vdAudioUri != null ? vdAudioUri.toString() : "");
         j.put("audioNombre", vdAudioNombre == null ? "" : vdAudioNombre);
+        j.put("sinAudio", vdSinAudio);
         j.put("fragIni", vdAudioPcm != null && vdFrag.activo() ? vdFrag.ini / (double) Audio.HZ : 0);
         j.put("fragFin", vdAudioPcm != null && vdFrag.activo() ? vdFrag.fin / (double) Audio.HZ : 0);
         j.put("formato", vdFormato);
@@ -7662,11 +7796,12 @@ public class MainActivity extends Activity {
                     : j.optString("nombreSalida", "Video con audio");
             vdProyecto = (comoPlantilla || AUTOGUARDADO.equals(nombre)) ? "" : nombre;
             vdAudioPcm = null;
+            vdSinAudio = j.optBoolean("sinAudio", false);
             final String audioTxt = j.optString("audioUri", "");
             final String audioNombre = j.optString("audioNombre", "audio");
             final double fragIni = j.optDouble("fragIni", 0);
             final double fragFin = j.optDouble("fragFin", 0);
-            Uri audio = audioTxt.isEmpty() ? null : Uri.parse(audioTxt);
+            Uri audio = (vdSinAudio || audioTxt.isEmpty()) ? null : Uri.parse(audioTxt);
             if (audio != null && legible(audio)) {
                 final Uri audioUri = audio;
                 final File pcm = cache("video_audio.pcm");
@@ -7678,7 +7813,7 @@ public class MainActivity extends Activity {
                 }, this::mostrarMenu);
             } else {
                 vdAudioUri = null;
-                alAbrirProyecto(nombre, comoPlantilla, faltan[0], true);
+                alAbrirProyecto(nombre, comoPlantilla, faltan[0], !vdSinAudio);
             }
         } catch (Exception e) {
             aviso("No pude abrir el proyecto. " + textoError(e));
@@ -7726,7 +7861,7 @@ public class MainActivity extends Activity {
                 + " Cambia las imágenes por otras. Se conservan el audio, el orden, las duraciones, "
                 + "el zoom, el texto con su estilo y su animación, los sonidos, las transiciones, "
                 + "los filtros y el formato. La plantilla original no se modifica.";
-        if (vdAudioPcm == null) {
+        if (vdAudioPcm == null && !vdSinAudio) {
             t += " El audio de la plantilla ya no está disponible: lo elegirás en el siguiente paso.";
         }
         texto(t);
@@ -11168,14 +11303,15 @@ public class MainActivity extends Activity {
             fvIniMs = x;
             fvFinMs = y;
         }
-        if (fvIniMs < 100 && fvFinMs >= total - 100) {
+        if (!fvAjuste.aLado && fvIniMs < 100 && fvFinMs >= total - 100) {
             return "El tramo es todo el video. Pon primero una marca de inicio o de fin.";
         }
         return null;
     }
 
     private String fvResumen() {
-        return "La foto se verá" + (fvAjuste.encima ? " encima del video" : "") + " desde "
+        return "La foto se verá" + (fvAjuste.encima ? " encima del video" : "")
+                + (fvAjuste.aLado ? " a un lado del video" : "") + " desde "
                 + rvTiempo(fvIniMs) + " hasta " + rvTiempo(fvFinMs) + ", durante "
                 + rvTiempo(Math.max(0, fvFinMs - fvIniMs)) + ".";
     }
@@ -11201,12 +11337,27 @@ public class MainActivity extends Activity {
         final ImageView[] vista = new ImageView[1];
         final TextView[] estado = new TextView[1];
         final Runnable revisar = () -> fvRevisar(estado[0], vista[0]);
-        ciclo("Cómo se muestra la foto", FotoEnVideo.NOMBRES_MODO, () -> fvAjuste.encima ? 1 : 0,
-                v -> {
+        ciclo("Cómo se muestra la foto", FotoEnVideo.NOMBRES_MODO,
+                () -> fvAjuste.aLado ? 2 : (fvAjuste.encima ? 1 : 0), v -> {
                     fvAjuste.encima = v == 1;
+                    fvAjuste.aLado = v == 2;
                     refrescar.run();
                 });
-        if (fvAjuste.encima) {
+        if (fvAjuste.aLado) {
+            ciclo("De qué lado va la foto", FotoEnVideo.NOMBRES_LADO, () -> fvAjuste.lado, v -> {
+                fvAjuste.lado = v;
+                revisar.run();
+            });
+            ciclo("Cuánto ocupa la foto", FotoEnVideo.NOMBRES_TAMANO_LADO, () -> fvAjuste.tamano,
+                    v -> {
+                        fvAjuste.tamano = v;
+                        revisar.run();
+                    });
+            ciclo("Cómo se acomoda la foto", Video.NOMBRES_ENCUADRE, () -> fvAjuste.encuadre, v -> {
+                fvAjuste.encuadre = v;
+                revisar.run();
+            });
+        } else if (fvAjuste.encima) {
             ciclo("Tamaño de la foto", FotoEnVideo.NOMBRES_TAMANO, () -> fvAjuste.tamano, v -> {
                 fvAjuste.tamano = v;
                 revisar.run();
@@ -11260,7 +11411,8 @@ public class MainActivity extends Activity {
             String t;
             Bitmap b = null;
             try {
-                t = a.encima ? FotoEnVideo.comoQuedaEncima(this, foto, info, a)
+                t = a.aLado ? FotoEnVideo.comoQuedaALado(info, a)
+                        : a.encima ? FotoEnVideo.comoQuedaEncima(this, foto, info, a)
                         : FotoEnVideo.comoQueda(this, foto, info, a);
                 int[] tam = FotoEnVideo.tamanoVisto(info);
                 b = FotoEnVideo.vista(this, foto, info, video, iniMs, a,
@@ -11288,6 +11440,8 @@ public class MainActivity extends Activity {
         a.parte = fvAjuste.parte;
         a.giro = fvAjuste.giro;
         a.encima = fvAjuste.encima;
+        a.aLado = fvAjuste.aLado;
+        a.lado = fvAjuste.lado;
         a.tamano = fvAjuste.tamano;
         a.posicion = fvAjuste.posicion;
         return a;
@@ -11415,8 +11569,9 @@ public class MainActivity extends Activity {
     private void fvInicio() {
         nuevaPantalla("Poner una foto en un tramo de un video", this::mostrarMenu);
         String t = "Vamos a mostrar una foto durante una parte de un video, conservando su sonido. "
-                + "La foto puede tapar toda la imagen del video o ir encima de ella, en un tamaño y "
-                + "un lugar que tú eliges, mientras el video se sigue viendo alrededor. Te guiaré en "
+                + "La foto puede tapar toda la imagen del video, ir encima de ella en un tamaño y "
+                + "un lugar que tú eliges, o ir a un lado del video, que se reduce para dejarle "
+                + "sitio. Te guiaré en "
                 + "cuatro pasos: el video, el tramo, que marcas escuchando, la foto y su acomodo, y "
                 + "guardar.";
         texto(t);

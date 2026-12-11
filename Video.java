@@ -1281,7 +1281,20 @@ final class Video {
             }
         }
         if (prog != null) prog.porcentaje(93);
-        unir(temporal, audioM4a, salida);
+        if (audioM4a == null) {
+            // Video sin audio (versión 2.1): el video codificado ya es el resultado.
+            salida.delete();
+            if (!temporal.renameTo(salida)) {
+                try (java.io.InputStream in = new java.io.FileInputStream(temporal);
+                        java.io.OutputStream out = new java.io.FileOutputStream(salida)) {
+                    byte[] b = new byte[65536];
+                    int r;
+                    while ((r = in.read(b)) > 0) out.write(b, 0, r);
+                }
+            }
+        } else {
+            unir(temporal, audioM4a, salida);
+        }
         if (prog != null) prog.porcentaje(100);
     }
 

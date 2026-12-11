@@ -1,10 +1,5 @@
-Versión 2.0 de Estudio Café Tecnológico.
-Nuevo: poner texto sobre un video ya terminado, en los tramos que marques escuchando (sugerencia de Alexander, de Colombia).
-Nuevo: colocar efectos de sonido en las pausas de un audio, sin tapar la voz (sugerencia de Fernando, de Argentina).
-Nuevo: elegir el fragmento de un audio escuchando, sin escribir tiempos.
-La pantalla de actualizaciones muestra primero el botón de descarga (sugerencia de Zuleika).
-La transcripción se puede copiar al portapapeles y avisa cuando está reintentando.
-El informe de errores muestra primero lo más reciente.
-Corregido: al agregar audio a un video, el volumen ya no se queda en 30.
-Corregido: la información de duración y repetición se actualiza.
-Corregido: si el video no se crea bien, la aplicación te avisa.
+Versión 2.1 de Estudio Café Tecnológico.
+Nuevo: crear un video solo con imágenes, sin audio (sugerencia de Zuleika).
+Nuevo: poner una imagen a un lado de un video, que se reduce para dejarle sitio (sugerencia de Ralbert, de Colombia).
+Nuevo: compartir una imagen con Estudio para describirla con Gemini.
+Nuevo: los efectos que creas con ElevenLabs se agregan solos a Mis efectos.
