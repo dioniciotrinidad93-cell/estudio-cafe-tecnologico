@@ -1389,11 +1389,13 @@ public class MainActivity extends Activity {
         boton("Crear video con audio e imágenes", () -> entrar(this::vdInicio, this::vdManual));
         botonRecuperar();
         boton("Describir una imagen y hacerle preguntas", () -> entrar(this::dsInicio, this::dsManual));
+        boton("Cambiar el fondo de una foto de perfil", () -> entrar(this::fpInicio, this::fpManual));
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
         boton("Convertir un video en audio", () -> entrar(this::eaInicio, this::eaManual));
         boton("Recortar un video", () -> entrar(this::rvInicio, this::rvManual));
         boton("Poner una foto en un tramo de un video", () -> entrar(this::fvInicio, this::fvManual));
         boton("Poner texto sobre un video", () -> entrar(this::txInicio, this::txManual));
+        boton("Subtítulos automáticos para un video", () -> entrar(this::sbInicio, this::sbManual));
         boton("Cambiar la velocidad de un video", () -> entrar(this::svInicio, this::svManual));
         boton("Subir el volumen de un video", () -> entrar(this::voInicio, this::voManual));
         boton("Cambiar el tono del sonido de un video", () -> entrar(this::tvInicio, this::tvManual));
@@ -3227,6 +3229,10 @@ public class MainActivity extends Activity {
         texto("Escuchas el audio y, en el momento en que quieres que cambie la imagen, tocas "
                 + "Siguiente foto. Después puedes escuchar cada cambio y ajustarlo.");
         final boolean valida = vdSyncValida();
+        boton("Sincronizar automáticamente con Gemini",
+                () -> conClave(() -> vdSincronizarGemini(refrescar), refrescar));
+        texto("Para la automática se envían a Google el audio y las fotos, con tu clave. No cambia "
+                + "nada hasta que aceptes lo que propone.");
         boton(valida ? "Sincronizar de nuevo escuchando el audio"
                 : "Sincronizar escuchando el audio", () -> vdSincronizar(refrescar));
         if (valida) {
@@ -5978,7 +5984,10 @@ public class MainActivity extends Activity {
         "Cambiar el tono de un video: cambia el tono de su sonido sin volver a comprimir la imagen y "
                 + "guarda una copia.",
         "Texto sobre un video: escribe sobre un video ya terminado, en los tramos que marques "
-                + "escuchando."
+                + "escuchando.",
+        "Subtítulos: escribe en un video lo que se dice en él, con Gemini, y lo revisas antes de "
+                + "guardar.",
+        "Fondo de foto: cambia lo que está detrás de ti en una foto de perfil."
     };
 
     /** Palabras que activan cada comando, sin acentos ni mayúsculas. El primero que coincide gana. */
@@ -6159,6 +6168,12 @@ public class MainActivity extends Activity {
                 break;
             case 35:
                 entrar(this::txInicio, this::txManual);
+                break;
+            case 36:
+                entrar(this::sbInicio, this::sbManual);
+                break;
+            case 37:
+                entrar(this::fpInicio, this::fpManual);
                 break;
             default:
                 pedirSalir();
@@ -7053,6 +7068,48 @@ public class MainActivity extends Activity {
     private void uvReiniciar() {
         uvClips.clear();
         uvNombreSalida = "Videos unidos";
+        uvTransicion = 0;
+    }
+
+    // ----- Transiciones entre los videos unidos (versión 2.2) -----
+
+    private static final String[] UV_TRANSICIONES = {"Ninguna: corte directo, rápido y sin perder "
+            + "calidad", "Fundido a negro", "Fundido a blanco"};
+    private static final double[] UV_DURACIONES = {0.5, 1.0, 1.5};
+    private static final String[] UV_NOMBRES_DUR = {"Medio segundo", "Un segundo",
+        "Un segundo y medio"};
+    private int uvTransicion = 0;
+    private int uvTransDur = 1;
+    private boolean uvSonido = false;
+    private int uvSonidoTipo = 0;
+
+    private boolean uvConAudio() {
+        return !uvClips.isEmpty() && uvClips.get(0).conAudio;
+    }
+
+    private void uvBloqueTransicion(final Runnable refrescar) {
+        ciclo("Transición entre videos", UV_TRANSICIONES, () -> uvTransicion, v -> {
+            uvTransicion = v;
+            refrescar.run();
+        });
+        if (uvTransicion > 0) {
+            ciclo("Cuánto dura la transición", UV_NOMBRES_DUR, () -> uvTransDur, v -> uvTransDur = v);
+            texto("En cada unión la imagen se apaga y vuelve a aparecer; el sonido no se corta. Con "
+                    + "transición hay que volver a comprimir el video completo, así que tarda bastante "
+                    + "más.");
+        }
+        if (uvConAudio()) {
+            casilla("Poner un sonido corto en cada cambio de video, para saber dónde está", uvSonido,
+                    m -> {
+                        uvSonido = m;
+                        refrescar.run();
+                    });
+            if (uvSonido) {
+                ciclo("Sonido", Audio.NOMBRES_TRANSICION, () -> uvSonidoTipo, v -> uvSonidoTipo = v);
+                boton("Escuchar el sonido", () ->
+                        reproducir(Audio.sonidoTransicion(uvSonidoTipo), () -> { }));
+            }
+        }
     }
 
     private double uvTotalSeg() {
@@ -7158,6 +7215,7 @@ public class MainActivity extends Activity {
         texto("Se unirán " + uvClips.size() + " videos, que duran juntos " + Unir.texto(uvTotalSeg())
                 + ". El video final ocupa casi lo mismo que todos los originales juntos, así que "
                 + "revisa que tengas espacio en el teléfono.");
+        uvBloqueTransicion(volverAqui);
         final EditText nombre = campoNombre("Nombre del video", uvNombreSalida);
         boton("Unir y guardar el video", () -> {
             uvNombreSalida = nombre.getText().toString();
@@ -7169,18 +7227,73 @@ public class MainActivity extends Activity {
         final List<Unir.Clip> lista = new ArrayList<>(uvClips);
         final String nombre = nombreArchivo(uvNombreSalida, "Videos unidos") + ".mp4";
         final File tmp = cache("unir_salida.mp4");
+        final File pcm = cache("unir_sonido.pcm");
+        final File conSonido = cache("unir_sonido_t.pcm");
+        final File m4a = cache("unir_audio.m4a");
+        final File imagen = cache("unir_imagen.mp4");
+        final File fin = cache("unir_final.mp4");
+        final int transicion = uvTransicion;
+        final long medioUs = Math.round(UV_DURACIONES[uvTransDur] * 500000);
+        final boolean sonido = uvSonido && uvConAudio();
+        final int tipo = uvSonidoTipo;
+        final boolean rapido = transicion == 0 && !sonido;
         final Uri[] resultado = new Uri[1];
         trabajar("Uniendo los videos",
-                "Estoy copiando los videos uno detrás de otro. No se vuelven a comprimir, así que es "
-                        + "rápido. Mantén la aplicación abierta.",
+                rapido ? "Estoy copiando los videos uno detrás de otro. No se vuelven a comprimir, así "
+                        + "que es rápido. Mantén la aplicación abierta."
+                        : "Estoy uniendo los videos y preparando los cambios entre uno y otro. Mantén "
+                        + "la aplicación abierta.",
                 (p, c) -> {
                     try {
                         tmp.delete();
-                        Unir.unir(this, lista, tmp, escalar(p, 0, 90), c);
+                        long[] uniones = Unir.unir(this, lista, tmp,
+                                escalar(p, 0, rapido ? 90 : 15), c);
+                        File listo = tmp;
+                        if (!rapido) {
+                            Uri unido = Uri.fromFile(tmp);
+                            Video.Info info = Video.info(this, unido);
+                            File picture = tmp;
+                            if (transicion > 0) {
+                                FotoEnVideo.fundir(this, unido, info, uniones, medioUs,
+                                        transicion == 2, imagen, escalar(p, 15, 80), c);
+                                picture = imagen;
+                            }
+                            File audio = null;
+                            boolean copia = false;
+                            if (info.audio) {
+                                copia = !sonido && VideoEdicion.audioCopiable(this, unido);
+                                if (!copia) {
+                                    pcm.delete();
+                                    Audio.decodificar(this, unido, pcm, escalar(p, 80, 87), c);
+                                    File origen = pcm;
+                                    if (sonido) {
+                                        double[] momentos = new double[uniones.length];
+                                        for (int i = 0; i < momentos.length; i++) {
+                                            momentos[i] = uniones[i] / 1e6;
+                                        }
+                                        conSonido.delete();
+                                        Audio.agregarTransiciones(pcm, conSonido, momentos, tipo, 80,
+                                                escalar(p, 87, 90), c);
+                                        origen = conSonido;
+                                    }
+                                    Audio.pcmAM4a(origen, m4a, escalar(p, 90, 95), c);
+                                    audio = m4a;
+                                }
+                            }
+                            FotoEnVideo.ponerSonido(this, picture, unido, audio, copia, info.giro,
+                                    info.seg, fin, c);
+                            listo = fin;
+                        }
                         p.porcentaje(95);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, "video/mp4", true);
+                        resultado[0] = Audio.guardar(this, listo, nombre, "video/mp4", true);
+                        p.porcentaje(100);
                     } finally {
                         tmp.delete();
+                        pcm.delete();
+                        conSonido.delete();
+                        m4a.delete();
+                        imagen.delete();
+                        fin.delete();
                     }
                 },
                 () -> uvResultado(resultado[0], nombre), volverAqui);
@@ -7539,6 +7652,9 @@ public class MainActivity extends Activity {
                 + "dueños y esta aplicación no está afiliada a ElevenLabs.");
         texto("Las funciones de transcribir y describir imágenes usan Gemini, de Google, con la "
                 + "clave de cada persona.");
+        texto("Para cambiar el fondo de una foto se usa la separación de selfies de ML Kit, de "
+                + "Google. La foto se procesa en el teléfono; la biblioteca puede enviar a Google "
+                + "datos técnicos de funcionamiento, no la foto.");
         texto("Las ideas y sugerencias son de la comunidad de Café Tecnológico.");
         boton("Sitio de ElevenLabs", () -> abrir(ElevenLabs.URL_SITIO));
         boton("Volver", this::mostrarAcerca);
@@ -9667,6 +9783,12 @@ public class MainActivity extends Activity {
      */
     private int cvBuscar(String n) {
         boolean video = n.contains("video");
+        if (n.contains("subtitul")) return 36;
+        if (!video && n.contains("fondo") && !n.contains("mezcl") && !n.contains("music")
+                && (n.contains("foto") || n.contains("perfil") || n.contains("imagen")
+                || n.contains("selfie"))) {
+            return 37;
+        }
         if (video && !n.contains("transcrib") && !n.contains("pasar") && !n.contains("audio")
                 && (n.contains("texto") || n.contains("letrero") || n.contains("titulo"))) {
             return 35;
@@ -13010,6 +13132,586 @@ public class MainActivity extends Activity {
             encabezado("Guardar");
             tvBloqueGuardar(this::tvManual);
         }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // SUBTÍTULOS AUTOMÁTICOS (versión 2.2)
+    // =====================================================================
+
+    private static final int SB_POR_PAGINA = 15;
+
+    private Uri sbUri;
+    private String sbNombre;
+    private Video.Info sbInfo;
+    private File sbPcm;
+    private String sbNombreSalida = "Video con subtítulos";
+    private final ArrayList<Automatico.Frase> sbFrases = new ArrayList<>();
+    private final Video.Imagen sbEstilo = new Video.Imagen();
+    private int sbIdioma = 0;
+    private int sbPagina = 0;
+
+    private void sbCargar(final Uri u, final String nombre, final Video.Info info,
+            final Runnable alTerminar, final Runnable atras) {
+        if (!info.audio) {
+            mostrarError("Este video no tiene sonido, así que no hay nada que subtitular.", atras);
+            return;
+        }
+        if (info.seg > Automatico.MAX_SEG_SUBTITULOS) {
+            mostrarError("Este video dura más de 30 minutos. Para subtitularlo, recórtalo en partes.",
+                    atras);
+            return;
+        }
+        final File pcm = cache("subtitulos.pcm");
+        leerSonido(u, info, pcm, () -> {
+            sbUri = u;
+            sbNombre = nombre;
+            sbInfo = info;
+            sbPcm = pcm;
+            sbFrases.clear();
+            sbPagina = 0;
+            String base = sinExtension(nombre);
+            sbNombreSalida = base.isEmpty() ? "Video con subtítulos" : base + " con subtítulos";
+            alTerminar.run();
+        }, atras);
+    }
+
+    private void sbBloqueVideo(final Runnable refrescar) {
+        texto(sbUri == null ? "Todavía no elegiste el video." : textoVideo(sbNombre, sbInfo));
+        boton(sbUri == null ? "Elegir el video" : "Cambiar el video", () ->
+                elegirVideo((u, i) -> sbCargar(u, nombreDe(u), i, refrescar, refrescar), refrescar));
+    }
+
+    private void sbBloqueGenerar(final Runnable refrescar) {
+        texto("Para hacer los subtítulos se envía a Google el sonido del video, con tu clave de "
+                + "Gemini. Gemini puede equivocarse en palabras y en momentos: revísalos antes de "
+                + "guardar.");
+        claveBloque(refrescar);
+        ciclo("Idioma del video", Transcribir.IDIOMAS, () -> sbIdioma, v -> sbIdioma = v);
+        boton(sbFrases.isEmpty() ? "Crear los subtítulos" : "Volver a crear los subtítulos",
+                () -> conClave(() -> sbGenerar(refrescar), refrescar));
+    }
+
+    private void sbGenerar(final Runnable volverAqui) {
+        final File pcm = sbPcm;
+        final File mono = cache("subtitulos_16k.pcm");
+        final String clave = claveGemini();
+        final int idioma = sbIdioma;
+        final ArrayList<Automatico.Frase> nuevas = new ArrayList<>();
+        final TextView[] linea = new TextView[1];
+        final Consumer<String> alReintentar = avisoReintento(linea);
+        trabajar("Creando los subtítulos",
+                "Estoy enviando el sonido a Gemini. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        nuevas.addAll(Automatico.subtitular(pcm, mono, clave, idioma, p, c,
+                                alReintentar));
+                    } finally {
+                        mono.delete();
+                    }
+                },
+                () -> {
+                    sbFrases.clear();
+                    sbFrases.addAll(nuevas);
+                    sbPagina = 0;
+                    volverAqui.run();
+                    String m = "Listo: " + nuevas.size() + " subtítulos. Revísalos antes de guardar.";
+                    aviso(m);
+                    guia(m);
+                }, volverAqui);
+        lineaDeAvisos(linea);
+    }
+
+    /** Los avisos de reintento de Gemini van a una línea de la pantalla de avance. */
+    private Consumer<String> avisoReintento(final TextView[] linea) {
+        return m -> {
+            Registro.evento("Gemini: " + m);
+            runOnUiThread(() -> {
+                if (linea[0] != null && linea[0].getParent() != null) linea[0].setText(m);
+            });
+        };
+    }
+
+    private void lineaDeAvisos(final TextView[] linea) {
+        linea[0] = texto("");
+        linea[0].setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    }
+
+    private String sbTramo(Automatico.Frase f) {
+        return "de " + rvTiempo(f.ini) + " a " + rvTiempo(f.fin);
+    }
+
+    private void sbBloqueLista(final Runnable refrescar) {
+        final int n = sbFrases.size();
+        if (n == 0) {
+            texto("Todavía no hay subtítulos.");
+            return;
+        }
+        final int paginas = (n + SB_POR_PAGINA - 1) / SB_POR_PAGINA;
+        sbPagina = Math.max(0, Math.min(paginas - 1, sbPagina));
+        texto("Hay " + n + " subtítulos. Toca uno para escucharlo, corregirlo o quitarlo."
+                + (paginas > 1 ? " Página " + (sbPagina + 1) + " de " + paginas + "." : ""));
+        final int hasta = Math.min(n, (sbPagina + 1) * SB_POR_PAGINA);
+        for (int i = sbPagina * SB_POR_PAGINA; i < hasta; i++) {
+            final int idx = i;
+            Automatico.Frase f = sbFrases.get(i);
+            boton((i + 1) + ". " + f.texto + " (" + sbTramo(f) + ")",
+                    () -> sbEditar(idx, refrescar));
+        }
+        if (sbPagina > 0) {
+            boton("Ver los anteriores", () -> {
+                sbPagina--;
+                refrescar.run();
+            });
+        }
+        if (sbPagina < paginas - 1) {
+            boton("Ver los siguientes", () -> {
+                sbPagina++;
+                refrescar.run();
+            });
+        }
+        boton("Copiar todo el texto de los subtítulos", () -> {
+            StringBuilder s = new StringBuilder();
+            for (Automatico.Frase f : sbFrases) s.append(f.texto).append('\n');
+            copiarTexto("Subtítulos", s.toString().trim());
+        });
+        encabezado("Si todos salen antes o después de tiempo");
+        boton("Mostrar todos medio segundo antes", () -> sbMover(-500, refrescar));
+        boton("Mostrar todos medio segundo después", () -> sbMover(500, refrescar));
+    }
+
+    private void sbMover(long ms, Runnable refrescar) {
+        long total = (long) (sbInfo.seg * 1000);
+        for (Automatico.Frase f : sbFrases) {
+            if (f.ini + ms < 0 || f.fin + ms > total) {
+                // El primero o el último ya está pegado al borde: solo se recorta lo que sobra.
+                if (f.fin + ms < 300 || f.ini + ms > total - 300) {
+                    aviso("No se pueden mover más: un subtítulo quedaría fuera del video.");
+                    return;
+                }
+            }
+        }
+        for (Automatico.Frase f : sbFrases) {
+            f.ini = Math.max(0, f.ini + ms);
+            f.fin = Math.min(total, f.fin + ms);
+        }
+        refrescar.run();
+        aviso(ms < 0 ? "Todos medio segundo antes." : "Todos medio segundo después.");
+    }
+
+    private void sbEditar(final int idx, final Runnable regreso) {
+        if (idx < 0 || idx >= sbFrases.size()) {
+            regreso.run();
+            return;
+        }
+        final Automatico.Frase f = sbFrases.get(idx);
+        nuevaPantalla("Subtítulo " + (idx + 1) + " de " + sbFrases.size(), regreso);
+        texto("Se ve " + sbTramo(f) + ".");
+        final EditText campo = campoMultilinea("Texto del subtítulo", f.texto, 200, s -> {
+            if (!s.trim().isEmpty()) f.texto = s.trim();
+        });
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar lo que se dice aquí", () -> oirTramo(sbPcm, f.ini * Audio.HZ / 1000,
+                (int) Math.max(1, Math.ceil((f.fin - f.ini) / 1000.0)), estado,
+                "Escuchando este tramo."));
+        if (idx > 0) boton("Ir al subtítulo anterior", () -> sbEditar(idx - 1, regreso));
+        if (idx < sbFrases.size() - 1) {
+            boton("Ir al subtítulo siguiente", () -> sbEditar(idx + 1, regreso));
+        }
+        boton("Quitar este subtítulo", () -> {
+            sbFrases.remove(idx);
+            regreso.run();
+        });
+        boton("Volver a la lista", regreso);
+    }
+
+    private void sbBloqueEstilo() {
+        ciclo("Lugar de los subtítulos", Video.NOMBRES_ROTULO_POS, () -> sbEstilo.rotuloPos,
+                v -> sbEstilo.rotuloPos = v);
+        ciclo("Tamaño de la letra", Video.NOMBRES_ROTULO_TAM, () -> sbEstilo.rotuloTam,
+                v -> sbEstilo.rotuloTam = v);
+        ciclo("Color de la letra", Video.NOMBRES_COLOR_TEXTO, () -> sbEstilo.rotuloColor,
+                v -> sbEstilo.rotuloColor = v);
+        casilla("Poner una franja de color detrás del texto", sbEstilo.rotuloFondo,
+                m -> sbEstilo.rotuloFondo = m);
+        ciclo("Color de la franja", Video.NOMBRES_COLOR_FONDO, () -> sbEstilo.rotuloFondoColor,
+                v -> sbEstilo.rotuloFondoColor = v);
+    }
+
+    private void sbBloqueGuardar(final Runnable volverAqui) {
+        if (sbFrases.isEmpty()) {
+            texto("Primero crea los subtítulos.");
+            return;
+        }
+        texto("Para escribir sobre la imagen hay que volver a comprimir el video completo: un video "
+                + "largo puede llevar varios minutos. El sonido se conserva y tu video original no "
+                + "se cambia.");
+        final EditText nombre = campoNombre("Nombre del video", sbNombreSalida);
+        boton("Guardar el video con subtítulos", () -> {
+            sbNombreSalida = nombre.getText().toString();
+            sbExportar(volverAqui);
+        });
+    }
+
+    private void sbExportar(final Runnable volverAqui) {
+        final Uri video = sbUri;
+        final Video.Info info = sbInfo;
+        final File pcm = sbPcm;
+        final List<FotoEnVideo.Letrero> letreros = new ArrayList<>();
+        for (Automatico.Frase f : sbFrases) {
+            FotoEnVideo.Letrero l = new FotoEnVideo.Letrero();
+            l.estilo = sbEstilo;
+            l = l.copia();
+            l.estilo.rotulo = f.texto;
+            l.iniMs = f.ini;
+            l.finMs = f.fin;
+            letreros.add(l);
+        }
+        final String nombre = nombreArchivo(sbNombreSalida, "Video con subtítulos") + ".mp4";
+        final File imagen = cache("sb_imagen.mp4");
+        final File m4a = cache("sb_audio.m4a");
+        final File salida = cache("sb_salida.mp4");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Poniendo los subtítulos",
+                "Estoy escribiendo los subtítulos sobre la imagen. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        FotoEnVideo.ponerTextos(this, video, info, letreros, imagen,
+                                escalar(p, 0, 85), c);
+                        boolean copia = VideoEdicion.audioCopiable(this, video);
+                        File nuevo = null;
+                        if (!copia) {
+                            Audio.pcmAM4a(pcm, m4a, escalar(p, 85, 93), c);
+                            nuevo = m4a;
+                        }
+                        FotoEnVideo.ponerSonido(this, imagen, video, nuevo, copia, info.giro,
+                                info.seg, salida, c);
+                        resultado[0] = Audio.guardar(this, salida, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        imagen.delete();
+                        m4a.delete();
+                        salida.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre, "", "Cambiar estos subtítulos",
+                        () -> empezar(this::sbPasoRevisar, this::sbManual)),
+                volverAqui);
+    }
+
+    private void sbInicio() {
+        nuevaPantalla("Subtítulos automáticos", this::mostrarMenu);
+        String t = "Vamos a ponerle subtítulos a un video con voz. Gemini escucha el video y escribe "
+                + "lo que se dice. Te guiaré en cuatro pasos: elegir el video, crear los subtítulos, "
+                + "revisarlos y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::sbPasoVideo);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void sbPasoVideo() {
+        nuevaPantalla("Paso 1: el video", this::sbInicio);
+        guia("Elige el video.");
+        sbBloqueVideo(this::sbPasoVideo);
+        if (sbUri != null) boton("Siguiente: crear los subtítulos", this::sbPasoCrear);
+        boton("Atrás", this::sbInicio);
+    }
+
+    private void sbPasoCrear() {
+        nuevaPantalla("Paso 2: crear los subtítulos", this::sbPasoVideo);
+        guia("Elige el idioma y crea los subtítulos.");
+        sbBloqueGenerar(this::sbPasoCrear);
+        if (!sbFrases.isEmpty()) boton("Siguiente: revisar", this::sbPasoRevisar);
+        boton("Atrás", this::sbPasoVideo);
+    }
+
+    private void sbPasoRevisar() {
+        nuevaPantalla("Paso 3: revisar los subtítulos", this::sbPasoCrear);
+        guia("Revisa los subtítulos.");
+        sbBloqueLista(this::sbPasoRevisar);
+        if (!sbFrases.isEmpty()) boton("Siguiente: guardar", this::sbPasoGuardar);
+        boton("Atrás", this::sbPasoCrear);
+    }
+
+    private void sbPasoGuardar() {
+        nuevaPantalla("Paso 4: cómo se ven y guardar", this::sbPasoRevisar);
+        guia("Último paso. Elige cómo se ven y guarda el video.");
+        sbBloqueEstilo();
+        sbBloqueGuardar(this::sbPasoGuardar);
+        boton("Atrás", this::sbPasoRevisar);
+    }
+
+    private void sbManual() {
+        nuevaPantalla("Subtítulos automáticos, modo manual", this::mostrarMenu);
+        encabezado("Video");
+        sbBloqueVideo(this::sbManual);
+        if (sbUri != null) {
+            encabezado("Crear");
+            sbBloqueGenerar(this::sbManual);
+            if (!sbFrases.isEmpty()) {
+                encabezado("Cómo se ven");
+                sbBloqueEstilo();
+                encabezado("Guardar");
+                sbBloqueGuardar(this::sbManual);
+                encabezado("Revisar");
+                sbBloqueLista(this::sbManual);
+            }
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // SINCRONIZAR LAS FOTOS CON GEMINI (versión 2.2, sugerencia de Zuleika)
+    // =====================================================================
+
+    private void vdSincronizarGemini(final Runnable regreso) {
+        final int n = vdImagenes.size();
+        final double total = vdTotalSeg();
+        if (n > Automatico.MAX_FOTOS) {
+            aviso("Con Gemini se pueden sincronizar hasta " + Automatico.MAX_FOTOS + " fotos.");
+            return;
+        }
+        if (total > Automatico.MAX_SEG_SINCRONIA) {
+            aviso("Con Gemini se puede sincronizar un audio de hasta 15 minutos.");
+            return;
+        }
+        final File pcm = vdAudioPcm;
+        final File mono = cache("sincronia_16k.pcm");
+        final List<Video.Imagen> fotos = new ArrayList<>(vdImagenes);
+        final String clave = claveGemini();
+        final Automatico.Propuesta[] r = new Automatico.Propuesta[1];
+        final TextView[] linea = new TextView[1];
+        final Consumer<String> alReintentar = avisoReintento(linea);
+        trabajar("Sincronizando con Gemini",
+                "Estoy enviando el audio y las fotos a Gemini. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        r[0] = Automatico.sincronizar(this, pcm, mono, fotos, total, clave, p, c,
+                                alReintentar);
+                    } finally {
+                        mono.delete();
+                    }
+                },
+                () -> vdPropuesta(r[0], regreso), regreso);
+        lineaDeAvisos(linea);
+    }
+
+    /** Lo que propone Gemini: no cambia nada hasta que la persona lo acepta. */
+    private void vdPropuesta(final Automatico.Propuesta p, final Runnable regreso) {
+        nuevaPantalla("Momentos que propone Gemini", regreso);
+        String t = "Gemini propone estos momentos. Si los usas, después puedes escuchar cada cambio y "
+                + "moverlo.";
+        texto(t);
+        guia(t);
+        texto("La " + vdQueImagen(0) + ", empieza al principio.");
+        for (int i = 0; i < p.cambios.size() && i + 1 < vdImagenes.size(); i++) {
+            texto("La " + vdQueImagen(i + 1) + ", empieza en " + vdMomento(p.cambios.get(i)) + ". "
+                    + p.motivos.get(i));
+        }
+        boton("Usar estos momentos y revisarlos escuchando", () -> {
+            vdCambios.clear();
+            vdCambios.addAll(p.cambios);
+            vdSync = true;
+            vdPersonal = false;
+            vdRevisarCambios(regreso);
+        });
+        boton("Descartar", regreso);
+    }
+
+    // =====================================================================
+    // CAMBIAR EL FONDO DE UNA FOTO DE PERFIL (versión 2.2)
+    // =====================================================================
+
+    private Uri fpPersona;
+    private Uri fpFondo;
+    private String fpNombreSalida = "Foto con fondo nuevo";
+
+    private void fpBloquePersona(final Runnable refrescar) {
+        texto(fpPersona == null ? "Todavía no elegiste tu foto."
+                : "Tu foto: " + nombreDe(fpPersona) + ".");
+        boton(fpPersona == null ? "Elegir tu foto" : "Cambiar tu foto", () ->
+                elegirOrigenImagenes(false, uris -> {
+                    fpPersona = uris.get(0);
+                    refrescar.run();
+                }));
+    }
+
+    private void fpBloqueFondo(final Runnable refrescar) {
+        texto(fpFondo == null ? "Todavía no elegiste el fondo. Puede ser una foto de un parque, un "
+                + "paisaje o cualquier lugar de tu galería."
+                : "Fondo: " + nombreDe(fpFondo) + ".");
+        boton(fpFondo == null ? "Elegir el fondo" : "Cambiar el fondo", () ->
+                elegirOrigenImagenes(false, uris -> {
+                    fpFondo = uris.get(0);
+                    refrescar.run();
+                }));
+    }
+
+    private void fpBloqueRevisar(final Runnable volverAqui) {
+        if (fpPersona == null || fpFondo == null) {
+            texto("Elige tu foto y el fondo para poder continuar.");
+            return;
+        }
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        final ImageView vista = new ImageView(this);
+        boton("Revisar cómo queda", () -> fpRevisar(estado, vista));
+        vista.setAdjustViewBounds(true);
+        vista.setMaxHeight(dp(320));
+        vista.setContentDescription("Vista previa de la foto con el fondo nuevo");
+        contenido.addView(vista, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        boton("Describir cómo queda con Gemini", () -> conClave(() -> fpDescribir(volverAqui),
+                volverAqui));
+        texto("La foto se separa del fondo dentro de tu teléfono. Solo si pides la descripción se "
+                + "envía el resultado a Google, con tu clave.");
+        final EditText nombre = campoNombre("Nombre de la foto", fpNombreSalida);
+        boton("Guardar la foto", () -> {
+            fpNombreSalida = nombre.getText().toString();
+            fpGuardar(volverAqui);
+        });
+    }
+
+    private void fpRevisar(final TextView estado, final ImageView vista) {
+        final Uri persona = fpPersona;
+        final Uri fondo = fpFondo;
+        final int id = pantallaId;
+        estado.setText("Separando a la persona del fondo, un momento.");
+        new Thread(() -> {
+            String t;
+            Bitmap b = null;
+            try {
+                FondoPerfil.Resultado r = FondoPerfil.componer(this, persona, fondo);
+                t = r.explicacion;
+                b = r.imagen;
+            } catch (Throwable ex) {
+                Registro.error("cambiar el fondo de una foto", ex);
+                t = textoError(ex);
+            }
+            final String s = t;
+            final Bitmap listo = b;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                estado.setText(s);
+                if (listo != null) {
+                    vista.setImageBitmap(listo);
+                    vista.setContentDescription("Vista previa. " + s);
+                }
+            });
+        }).start();
+    }
+
+    private void fpDescribir(final Runnable volverAqui) {
+        final Uri persona = fpPersona;
+        final Uri fondo = fpFondo;
+        final String clave = claveGemini();
+        final int idioma = prefs.getInt("desc_idioma", 0);
+        final File jpg = cache("fondo_vista.jpg");
+        final String[] resultado = new String[2];
+        trabajar("Describiendo cómo queda",
+                "Estoy preparando la foto y enviándola a Gemini. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        FondoPerfil.Resultado r = FondoPerfil.componer(this, persona, fondo);
+                        resultado[1] = r.explicacion;
+                        try (FileOutputStream os = new FileOutputStream(jpg)) {
+                            r.imagen.compress(Bitmap.CompressFormat.JPEG, 90, os);
+                        }
+                        r.imagen.recycle();
+                        p.porcentaje(40);
+                        resultado[0] = Gemini.describirRecorte(this, Uri.fromFile(jpg), clave,
+                                Gemini.orden(clave, true), idioma, c);
+                        p.porcentaje(100);
+                    } finally {
+                        jpg.delete();
+                    }
+                },
+                () -> {
+                    nuevaPantalla("Así queda la foto", volverAqui);
+                    TextView t = texto(resultado[0]);
+                    texto(resultado[1]);
+                    boton("Guardar la foto", () -> fpGuardar(volverAqui));
+                    boton("Cambiar la foto o el fondo", volverAqui);
+                    enfocarVista(t);
+                }, volverAqui);
+    }
+
+    private void fpGuardar(final Runnable volverAqui) {
+        final Uri persona = fpPersona;
+        final Uri fondo = fpFondo;
+        final String nombre = nombreArchivo(fpNombreSalida, "Foto con fondo nuevo") + ".jpg";
+        final Uri[] uri = new Uri[1];
+        final String[] como = new String[1];
+        trabajar("Guardando la foto", "Estoy poniendo el fondo nuevo. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    FondoPerfil.Resultado r = FondoPerfil.componer(this, persona, fondo);
+                    como[0] = r.explicacion;
+                    p.porcentaje(60);
+                    uri[0] = FondoPerfil.guardar(this, r.imagen, nombre);
+                    r.imagen.recycle();
+                    p.porcentaje(100);
+                },
+                () -> {
+                    final String guardado = Audio.nombreGuardado(this, uri[0], nombre);
+                    nuevaPantalla("Foto guardada", this::mostrarMenu);
+                    String t = "Tu foto se guardó en la carpeta Imágenes, dentro de la carpeta "
+                            + Audio.CARPETA + ", con el nombre " + guardado + ". " + como[0];
+                    texto(t);
+                    guia("Listo. " + t);
+                    boton("Ver la foto", () -> abrirArchivo(uri[0], "image/jpeg"));
+                    boton("Compartir la foto", () -> compartir(uri[0], "image/jpeg"));
+                    boton("Probar con otro fondo", () ->
+                            empezar(this::fpPasoFondo, this::fpManual));
+                    boton("Volver al menú", this::mostrarMenu);
+                }, volverAqui);
+    }
+
+    private void fpInicio() {
+        nuevaPantalla("Cambiar el fondo de una foto", this::mostrarMenu);
+        String t = "Vamos a cambiar lo que está detrás de ti en una foto, por ejemplo una foto de "
+                + "perfil. Funciona mejor con una sola persona, de frente y con buena luz. Te guiaré "
+                + "en tres pasos: tu foto, el fondo, y revisar y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::fpPasoPersona);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void fpPasoPersona() {
+        nuevaPantalla("Paso 1: tu foto", this::fpInicio);
+        guia("Elige tu foto.");
+        fpBloquePersona(this::fpPasoPersona);
+        if (fpPersona != null) boton("Siguiente: el fondo", this::fpPasoFondo);
+        boton("Atrás", this::fpInicio);
+    }
+
+    private void fpPasoFondo() {
+        nuevaPantalla("Paso 2: el fondo", this::fpPasoPersona);
+        guia("Elige el fondo.");
+        fpBloqueFondo(this::fpPasoFondo);
+        if (fpPersona != null && fpFondo != null) {
+            boton("Siguiente: revisar y guardar", this::fpPasoGuardar);
+        }
+        boton("Atrás", this::fpPasoPersona);
+    }
+
+    private void fpPasoGuardar() {
+        nuevaPantalla("Paso 3: revisar y guardar", this::fpPasoFondo);
+        guia("Último paso. Revisa cómo queda y guarda la foto.");
+        fpBloqueRevisar(this::fpPasoGuardar);
+        boton("Atrás", this::fpPasoFondo);
+    }
+
+    private void fpManual() {
+        nuevaPantalla("Fondo de una foto, modo manual", this::mostrarMenu);
+        encabezado("Tu foto");
+        fpBloquePersona(this::fpManual);
+        encabezado("Fondo");
+        fpBloqueFondo(this::fpManual);
+        encabezado("Revisar y guardar");
+        fpBloqueRevisar(this::fpManual);
         boton("Volver al menú", this::mostrarMenu);
     }
 }

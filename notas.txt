@@ -1,5 +1,5 @@
-Versión 2.1 de Estudio Café Tecnológico.
-Nuevo: crear un video solo con imágenes, sin audio (sugerencia de Zuleika).
-Nuevo: poner una imagen a un lado de un video, que se reduce para dejarle sitio (sugerencia de Ralbert, de Colombia).
-Nuevo: compartir una imagen con Estudio para describirla con Gemini.
-Nuevo: los efectos que creas con ElevenLabs se agregan solos a Mis efectos.
+Versión 2.2 de Estudio Café Tecnológico.
+Nuevo: subtítulos automáticos para un video, con revisión antes de guardar.
+Nuevo: sincronizar las fotos con el audio usando Gemini, y revisarlas escuchando.
+Nuevo: fundidos al unir videos, con un sonido opcional en cada cambio.
+Nuevo: cambiar el fondo de una foto de perfil.

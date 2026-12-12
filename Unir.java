@@ -165,7 +165,7 @@ final class Unir {
     }
 
     /** Une los videos en el orden de la lista y guarda el MP4 en destino. */
-    static void unir(Context c, List<Clip> clips, File destino, Audio.Progreso prog,
+    static long[] unir(Context c, List<Clip> clips, File destino, Audio.Progreso prog,
             Audio.Cancelado can) throws Exception {
         if (clips.size() < 2) throw new Exception("Elige al menos dos videos.");
         String problema = revisar(clips);
@@ -173,6 +173,8 @@ final class Unir {
         long totalUs = 0;
         for (Clip k : clips) totalUs += Math.max(1, k.durUs);
 
+        final long[] uniones = new long[clips.size() - 1];
+        int cuantos = 0;
         destino.delete();
         MediaMuxer mx = null;
         boolean iniciado = false;
@@ -203,6 +205,8 @@ final class Unir {
             long base = 0;
             int ultimoPct = -1;
             for (Clip k : clips) {
+                if (cuantos > 0) uniones[cuantos - 1] = base;
+                cuantos++;
                 MediaExtractor ev = new MediaExtractor();
                 MediaExtractor ea = null;
                 try {
@@ -318,6 +322,7 @@ final class Unir {
             mx.release();
         }
         if (prog != null) prog.porcentaje(100);
+        return uniones;
     }
 
     /** Una duración corta para decirla, como 1 minuto y 5 segundos. */

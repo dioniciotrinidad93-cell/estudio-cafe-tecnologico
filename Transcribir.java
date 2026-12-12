@@ -273,7 +273,7 @@ final class Transcribir {
 
     // ---------- Comprimir cada parte ----------
 
-    private static boolean probarAac() {
+    static boolean probarAac() {
         try {
             return codificarAac(new short[HZ]).length > 0;
         } catch (Throwable e) {

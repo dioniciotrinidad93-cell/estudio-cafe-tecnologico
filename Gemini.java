@@ -387,6 +387,24 @@ final class Gemini {
         return generar(clave, modelos, partes, 90, can);
     }
 
+    /** Revisa una foto a la que se le cambió el fondo (versión 2.2). */
+    static String describirRecorte(Context c, Uri u, String clave, String[] modelos, int idioma,
+            Audio.Cancelado can) throws Exception {
+        byte[] jpg = Video.jpeg(c, u, 1280);
+        String p = "A esta foto le cambiaron el fondo con un programa. Ayuda a una persona ciega a "
+                + "decidir si la guarda, en " + lenguaDe(idioma) + ". Di, en este orden: 1) si el "
+                + "recorte de la persona se nota natural o si le falta alguna parte (cabello, orejas, "
+                + "manos, hombros, lentes) o le quedaron restos del fondo anterior; 2) si la persona "
+                + "se ve completa y bien colocada; 3) qué se ve en el fondo y si combina por luz y "
+                + "tamaño; 4) una frase final que diga si conviene guardarla. No identifiques a nadie "
+                + "por su rostro y no inventes lo que no se ve. Responde en texto plano, sin Markdown "
+                + "ni listas.";
+        JSONArray partes = new JSONArray();
+        partes.put(texto(p));
+        partes.put(datos("image/jpeg", jpg));
+        return generar(clave, modelos, partes, 90, can);
+    }
+
     // ---------- Conversar sobre una imagen ----------
 
     /**

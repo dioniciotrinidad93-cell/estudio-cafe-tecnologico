@@ -973,13 +973,16 @@ final class FotoEnVideo {
         }
         Arrays.sort(bordes);
         recodificar(c, video, info, bordes, (w, h) -> {
-            final Superpuesta[] capas = new Superpuesta[n];
-            boolean acostado = acostado(info.giro);
+            final boolean acostado = acostado(info.giro);
             for (int i = 0; i < n; i++) {
-                Bitmap capa = capaTexto(letreros.get(i).estilo, acostado ? h : w, acostado ? w : h);
-                if (capa == null) throw new Exception("Hay un texto vacío.");
-                capas[i] = new Superpuesta(capa, info, w, h);
+                if (letreros.get(i).estilo.rotulo.trim().isEmpty()) {
+                    throw new Exception("Hay un texto vacío.");
+                }
             }
+            // Cada capa se prepara cuando le toca y solo se guarda la última: con cientos de
+            // subtítulos no cabrían todas en la memoria.
+            final Superpuesta[] capa = new Superpuesta[1];
+            final int[] cual = {-1};
             final Cuadro trabajo = new Cuadro(w, h);
             return new Pintor() {
                 @Override
@@ -992,7 +995,60 @@ final class FotoEnVideo {
 
                 @Override
                 public Cuadro pintar(int tramo, Cuadro base) {
-                    return capas[tramo].sobre(base, trabajo, w, h);
+                    if (cual[0] != tramo) {
+                        Bitmap b = capaTexto(letreros.get(tramo).estilo, acostado ? h : w,
+                                acostado ? w : h);
+                        try {
+                            capa[0] = b == null ? null : new Superpuesta(b, info, w, h);
+                        } catch (Exception e) {
+                            capa[0] = null; // un texto sin nada visible se deja pasar
+                        }
+                        cual[0] = tramo;
+                    }
+                    return capa[0] == null ? base : capa[0].sobre(base, trabajo, w, h);
+                }
+            };
+        }, temporal, prog, can);
+    }
+
+    // ---------- Transiciones al unir videos (versión 2.2) ----------
+
+    /**
+     * Cuánto se tapa la imagen en un momento, de 0 (nada) a 255 (todo): sube al acercarse a la unión
+     * de dos videos y baja al alejarse. medioUs es la mitad de lo que dura la transición.
+     */
+    static int nivelFundido(long pts, long[] uniones, long medioUs) {
+        long d = Long.MAX_VALUE;
+        for (long u : uniones) d = Math.min(d, Math.abs(pts - u));
+        if (d >= medioUs) return 0;
+        return (int) Math.round(255.0 * (medioUs - d) / medioUs);
+    }
+
+    /** Escribe en temporal la imagen con un fundido en cada unión. No escribe el sonido. */
+    static void fundir(Context c, Uri video, Video.Info info, long[] uniones, long medioUs,
+            boolean blanco, File temporal, Audio.Progreso prog, Audio.Cancelado can)
+            throws Exception {
+        recodificar(c, video, info, new long[0], (w, h) -> {
+            final Cuadro trabajo = new Cuadro(w, h);
+            final int claro = blanco ? 235 : 16;
+            return new Pintor() {
+                @Override
+                public int tramo(long pts) {
+                    return nivelFundido(pts, uniones, medioUs) - 1;
+                }
+
+                @Override
+                public Cuadro pintar(int tramo, Cuadro base) {
+                    int a = tramo + 1;
+                    int q = 255 - a;
+                    for (int i = 0; i < trabajo.y.length; i++) {
+                        trabajo.y[i] = (byte) (((base.y[i] & 255) * q + claro * a) / 255);
+                    }
+                    for (int i = 0; i < trabajo.u.length; i++) {
+                        trabajo.u[i] = (byte) (((base.u[i] & 255) * q + 128 * a) / 255);
+                        trabajo.v[i] = (byte) (((base.v[i] & 255) * q + 128 * a) / 255);
+                    }
+                    return trabajo;
                 }
             };
         }, temporal, prog, can);
