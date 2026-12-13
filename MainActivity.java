@@ -1394,6 +1394,9 @@ public class MainActivity extends Activity {
         boton("Convertir un video en audio", () -> entrar(this::eaInicio, this::eaManual));
         boton("Recortar un video", () -> entrar(this::rvInicio, this::rvManual));
         boton("Poner una foto en un tramo de un video", () -> entrar(this::fvInicio, this::fvManual));
+        boton("Describir un video y hacerle preguntas", () -> entrar(this::dxInicio, this::dxManual));
+        boton("Dividir un video en partes", () -> entrar(this::dvInicio, this::dvManual));
+        boton("Pasar un video horizontal a vertical", () -> entrar(this::hvInicio, this::hvManual));
         boton("Poner texto sobre un video", () -> entrar(this::txInicio, this::txManual));
         boton("Subtítulos automáticos para un video", () -> entrar(this::sbInicio, this::sbManual));
         boton("Cambiar la velocidad de un video", () -> entrar(this::svInicio, this::svManual));
@@ -1766,6 +1769,10 @@ public class MainActivity extends Activity {
                 aviso("Video elegido: " + nombre);
                 empezar(this::avPasoAudio, this::avManual);
             });
+            boton("Describir este video con Gemini y hacerle preguntas", () ->
+                    dxAbrir(u, nombre, info));
+            boton("Dividir este video en partes", () -> dvAbrir(u, nombre, info));
+            boton("Pasar este video a vertical", () -> hvAbrir(u, nombre, info));
             boton("Recortar este video", () -> rvCargar(u, nombre, info,
                     () -> empezar(this::rvPasoTramo, this::rvManual), this::mostrarMenu));
             boton("Poner una foto en un tramo de este video", () -> fvCargar(u, nombre, info,
@@ -3178,6 +3185,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el video", () -> abrirArchivo(uri, "video/mp4"));
         boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        botonesDelVideo(uri, guardado);
         boton("Crear otro video", () -> {
             vdImagenes.clear();
             vdPersonal = false;
@@ -3942,6 +3950,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el video", () -> abrirArchivo(uri, "video/mp4"));
         boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        botonesDelVideo(uri, guardado);
         boton("Probar otro audio con este mismo video", () -> {
             avNuevoPcm = null;
             empezar(this::avPasoAudio, this::avManual);
@@ -5987,7 +5996,10 @@ public class MainActivity extends Activity {
                 + "escuchando.",
         "Subtítulos: escribe en un video lo que se dice en él, con Gemini, y lo revisas antes de "
                 + "guardar.",
-        "Fondo de foto: cambia lo que está detrás de ti en una foto de perfil."
+        "Fondo de foto: cambia lo que está detrás de ti en una foto de perfil.",
+        "Describir un video: cuenta con Gemini lo que se ve en un video y responde preguntas.",
+        "Dividir un video: lo parte en trozos de la duración que elijas.",
+        "Video vertical: pasa un video horizontal a vertical."
     };
 
     /** Palabras que activan cada comando, sin acentos ni mayúsculas. El primero que coincide gana. */
@@ -6064,6 +6076,15 @@ public class MainActivity extends Activity {
 
     private void cvEjecutar(int i) {
         switch (i) {
+            case 38:
+                entrar(this::dxInicio, this::dxManual);
+                break;
+            case 39:
+                entrar(this::dvInicio, this::dvManual);
+                break;
+            case 40:
+                entrar(this::hvInicio, this::hvManual);
+                break;
             case 0:
                 cvElegirArchivo(false);
                 break;
@@ -6445,7 +6466,7 @@ public class MainActivity extends Activity {
                     efColocar(-1, refrescar, c);
                 }, refrescar));
         boton("Colocar un efecto escribiendo el momento", () -> efColocar(-1, refrescar));
-        if (!efEsVideo) {
+        if (!efEsVideo || evConSonido != null) {
             boton("Colocar efectos sin tapar la voz, buscando las pausas", () -> stPantalla(refrescar));
         }
         for (int i = 0; i < n; i++) {
@@ -6654,8 +6675,13 @@ public class MainActivity extends Activity {
         return efDec(s) + (efDec(s).equals("1,0") ? " segundo" : " segundos");
     }
 
+    /** El audio donde se buscan las pausas: en un video, su sonido, aunque se guarde sin él. */
+    private File stAudio() {
+        return efEsVideo && evConSonido != null ? evConSonido : efPcm;
+    }
+
     private void stBuscar(final Runnable regreso) {
-        final File pcm = efPcm;
+        final File pcm = stAudio();
         final List<long[]> halladas = new ArrayList<>();
         trabajar("Buscando las pausas de la voz",
                 "Estoy escuchando tu audio para encontrar dónde la voz se calla.",
@@ -6675,7 +6701,7 @@ public class MainActivity extends Activity {
             aviso("Primero agrega efectos a Mis efectos.");
             return;
         }
-        if (stPausas == null || !efPcm.equals(stPausasDe)) {
+        if (stPausas == null || !stAudio().equals(stPausasDe)) {
             stBuscar(regreso);
             return;
         }
@@ -6725,7 +6751,9 @@ public class MainActivity extends Activity {
         } else {
             texto("Encontré " + n + (n == 1 ? " pausa" : " pausas") + ". El efecto elegido cabe en "
                     + caben + ". Toca una pausa donde cabe para escuchar cómo queda y guardar el "
-                    + "efecto. Si no cabe, puedo alargar esa pausa lo que falte.");
+                    + "efecto. " + (efEsVideo ? "Si no cabe, puedo usar solo el principio del "
+                    + "efecto, lo que dure la pausa: en un video no se alargan las pausas."
+                    : "Si no cabe, puedo alargar esa pausa lo que falte."));
         }
         final int paginas = Math.max(1, (n + ST_POR_PAGINA - 1) / ST_POR_PAGINA);
         stPagina = entre(stPagina, 0, paginas - 1);
@@ -6745,11 +6773,14 @@ public class MainActivity extends Activity {
             final int ocupada = puesto;
             final boolean cabe = stCabe(p, largo);
             boton("Pausa " + (i + 1) + ", en " + textoMomento(p[0]) + ", dura " + stSegundos(fin - ini)
-                    + (ocupada >= 0 ? ya : cabe ? ". Cabe" : ". No cabe, toca para alargarla"), () -> {
+                    + (ocupada >= 0 ? ya : cabe ? ". Cabe" : efEsVideo ? ". No cabe, toca para usar solo una parte"
+                            : ". No cabe, toca para alargarla"), () -> {
                         if (ocupada >= 0) {
                             efColocar(ocupada, aqui);
                         } else if (cabe) {
                             stColocar(p, aqui);
+                        } else if (efEsVideo) {
+                            stRecortarEfecto(p, aqui);
                         } else {
                             stAlargar(p, largo, regreso);
                         }
@@ -6790,6 +6821,21 @@ public class MainActivity extends Activity {
         c.efecto = stEfecto;
         c.ini = stIni;
         c.dur = stDur;
+        c.seg = pausa[0] / (double) Audio.HZ + 0.05;
+        efColocar(-1, regreso, c);
+    }
+
+    /** En un video, si el efecto no cabe se usa solo su principio (versión 2.3). */
+    private void stRecortarEfecto(long[] pausa, Runnable regreso) {
+        double cabe = (pausa[1] - pausa[0]) / (double) Audio.HZ - 0.1;
+        if (cabe < 0.2) {
+            aviso("Esta pausa es demasiado corta.");
+            return;
+        }
+        Colocado c = new Colocado();
+        c.efecto = stEfecto;
+        c.ini = stIni;
+        c.dur = Math.floor(cabe * 10) / 10;
         c.seg = pausa[0] / (double) Audio.HZ + 0.05;
         efColocar(-1, regreso, c);
     }
@@ -7308,6 +7354,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Ver el video", () -> abrirArchivo(uri, "video/mp4"));
         boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        botonesDelVideo(uri, guardado);
         boton("Unir otros videos", () -> {
             uvReiniciar();
             empezar(this::uvPasoVideos, this::uvManual);
@@ -9784,6 +9831,11 @@ public class MainActivity extends Activity {
     private int cvBuscar(String n) {
         boolean video = n.contains("video");
         if (n.contains("subtitul")) return 36;
+        if (video && n.contains("describ")) return 38;
+        if (video && (n.contains("dividir") || n.contains("divide") || n.contains("en partes"))) {
+            return 39;
+        }
+        if (n.contains("vertical")) return 40;
         if (!video && n.contains("fondo") && !n.contains("mezcl") && !n.contains("music")
                 && (n.contains("foto") || n.contains("perfil") || n.contains("imagen")
                 || n.contains("selfie"))) {
@@ -10234,6 +10286,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el video", () -> abrirArchivo(uri, "video/mp4"));
         boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        botonesDelVideo(uri, guardado);
         boton(textoOtro, otro);
         boton("Volver al menú", this::mostrarMenu);
     }
@@ -11131,6 +11184,434 @@ public class MainActivity extends Activity {
             evBloqueGuardar(this::evManual);
         }
         boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // ---------- Qué hacer con un video recién guardado (versión 2.3) ----------
+
+    private void botonesDelVideo(final Uri uri, final String nombre) {
+        boton("Describir este video con Gemini y hacerle preguntas", () ->
+                conVideo(uri, info -> dxAbrir(uri, nombre, info)));
+        boton("Dividir este video en partes", () ->
+                conVideo(uri, info -> dvAbrir(uri, nombre, info)));
+        boton("Pasar este video a vertical", () ->
+                conVideo(uri, info -> hvAbrir(uri, nombre, info)));
+    }
+
+    private void conVideo(final Uri u, final Consumer<Video.Info> seguir) {
+        final Video.Info[] info = new Video.Info[1];
+        trabajar("Revisando el video", "Estoy leyendo los datos del video.",
+                (p, c) -> info[0] = Video.info(this, u),
+                () -> seguir.accept(info[0]), this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // DESCRIBIR UN VIDEO Y HACERLE PREGUNTAS (versión 2.3)
+    // =====================================================================
+
+    private Uri dxUri;
+    private String dxNombre;
+    private Video.Info dxInfo;
+    private String dxTexto;
+    private JSONArray dxContenidos = new JSONArray();
+    private final ArrayList<String[]> dxPreguntas = new ArrayList<>();
+
+    private void dxElegir(Uri u, String nombre, Video.Info info) {
+        dxUri = u;
+        dxNombre = nombre;
+        dxInfo = info;
+        dxTexto = null;
+        dxContenidos = new JSONArray();
+        dxPreguntas.clear();
+    }
+
+    private void dxAbrir(Uri u, String nombre, Video.Info info) {
+        dxElegir(u, nombre, info);
+        dxPantalla();
+    }
+
+    private void dxInicio() {
+        nuevaPantalla("Describir un video", this::mostrarMenu);
+        String t = "Gemini te cuenta qué se ve en un video y después puedes hacerle preguntas. "
+                + "También puedes compartir un video a Estudio desde WhatsApp o desde tus archivos.";
+        texto(t);
+        guia(t);
+        boton("Elegir el video", () -> elegirVideo((u, i) -> dxAbrir(u, nombreDe(u), i),
+                this::dxInicio));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void dxManual() {
+        if (dxUri != null) dxPantalla();
+        else dxInicio();
+    }
+
+    private void dxPantalla() {
+        if (dxTexto != null) {
+            dxResultado(false);
+            return;
+        }
+        nuevaPantalla("Describir este video", this::mostrarMenu);
+        texto(textoVideo(dxNombre, dxInfo));
+        String t = "Para describirlo, la aplicación envía el video completo a Gemini, de Google, con "
+                + "tu clave. Google lo guarda hasta dos días y, con el nivel gratuito, puede usarlo "
+                + "para mejorar sus productos: no envíes videos privados o confidenciales. Los "
+                + "videos largos tardan más, gastan más datos y más cupo de tu clave, así que "
+                + "conviene usar Wifi. La descripción puede tener errores.";
+        texto(t);
+        guia(t);
+        dsBloqueOpciones();
+        claveBloque(this::dxPantalla);
+        boton("Describir el video", () -> conClave(this::dxDescribir, this::dxPantalla));
+        boton("Elegir otro video", () -> elegirVideo((u, i) -> dxAbrir(u, nombreDe(u), i),
+                this::dxPantalla));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void dxDescribir() {
+        final String clave = claveGemini();
+        final Uri video = dxUri;
+        final int detalle = prefs.getInt("desc_detalle", 0);
+        final int idioma = prefs.getInt("desc_idioma", 0);
+        final JSONArray contenidos = new JSONArray();
+        final String[] r = new String[1];
+        String tipo = null;
+        try {
+            tipo = getContentResolver().getType(video);
+        } catch (Exception ignorada) {
+            // se usa MP4
+        }
+        final String mime = tipo != null && tipo.startsWith("video/") ? tipo : "video/mp4";
+        trabajar("Describiendo el video", "Primero envío el video a Google y después Gemini lo "
+                + "mira. Puede tardar varios minutos. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    JSONObject subido = Gemini.subirVideo(this, video, mime, clave, p, c);
+                    r[0] = Gemini.describirVideo(subido, clave, Gemini.orden(clave, false),
+                            detalle, idioma, contenidos, c);
+                    p.porcentaje(100);
+                },
+                () -> {
+                    dxTexto = r[0];
+                    dxContenidos = contenidos;
+                    dxPreguntas.clear();
+                    dxResultado(true);
+                }, this::dxPantalla);
+    }
+
+    private void dxPreguntar(final String pregunta) {
+        final String clave = claveGemini();
+        final int idioma = prefs.getInt("desc_idioma", 0);
+        final JSONArray contenidos = dxContenidos;
+        final String[] r = new String[1];
+        trabajar("Preguntando sobre el video", "Gemini está revisando el video para responder.",
+                (p, c) -> {
+                    r[0] = Gemini.preguntarSobreVideo(clave, Gemini.orden(clave, false), contenidos,
+                            pregunta, idioma, c);
+                    p.porcentaje(100);
+                },
+                () -> {
+                    dxPreguntas.add(new String[] {pregunta, r[0]});
+                    dxResultado(true);
+                }, () -> dxResultado(false));
+    }
+
+    private void dxResultado(boolean enfocarNuevo) {
+        if (enfocarNuevo) focoTitulo = null;
+        nuevaPantalla("Descripción del video", this::mostrarMenu);
+        texto("Video: " + dxNombre + ".");
+        encabezado("Descripción");
+        View aEnfocar = texto(dxTexto);
+        boton("Copiar la descripción", () -> copiarTexto("Descripción", dxTexto));
+        boton("Compartir la descripción como texto", () -> compartirTexto(dxTexto));
+        if (!dxPreguntas.isEmpty()) {
+            encabezado("Preguntas y respuestas");
+            for (int i = 0; i < dxPreguntas.size(); i++) {
+                String[] par = dxPreguntas.get(i);
+                texto("Pregunta " + (i + 1) + ": " + par[0]);
+                aEnfocar = texto("Respuesta " + (i + 1) + ": " + par[1]);
+            }
+            boton("Copiar la última respuesta", () ->
+                    copiarTexto("Respuesta", dxPreguntas.get(dxPreguntas.size() - 1)[1]));
+        }
+        encabezado("Preguntarle a Gemini sobre el video");
+        final int idioma = Math.max(0, Math.min(DS_VOZ.length - 1, prefs.getInt("desc_idioma", 0)));
+        final EditText campo = campoNombre("Escribe tu pregunta sobre el video", "");
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Enviar la pregunta escrita", () -> {
+            String q = campo.getText().toString().trim();
+            if (q.isEmpty()) {
+                estado.setText("Primero escribe tu pregunta.");
+                return;
+            }
+            dxPreguntar(q);
+        });
+        boton("Hacer la pregunta hablando, con el micrófono", () ->
+                dictar("Di tu pregunta sobre el video", DS_VOZ[idioma], this::dxPreguntar));
+        boton("Reproducir el video", () -> abrirArchivo(dxUri, "video/*"));
+        boton("Describir otro video", () -> {
+            dxElegir(null, null, null);
+            dxInicio();
+        });
+        boton("Volver al menú", this::mostrarMenu);
+        guia(dxPreguntas.isEmpty() ? "Listo, la descripción está en pantalla."
+                : "Listo, la respuesta está en pantalla.");
+        if (enfocarNuevo) enfocarVista(aEnfocar);
+    }
+
+    // =====================================================================
+    // DIVIDIR UN VIDEO EN PARTES (versión 2.3, sugerencia de Zuleika)
+    // =====================================================================
+
+    private static final String[] DV_NOMBRES = {"30 segundos, para estados",
+        "90 segundos, para estados de WhatsApp", "3 minutos", "5 minutos", "Otra duración"};
+    private static final int[] DV_SEGUNDOS = {30, 90, 180, 300, 0};
+
+    private Uri dvUri;
+    private String dvNombre;
+    private Video.Info dvInfo;
+    private int dvOpcion = 1;
+    private String dvOtra = "60";
+
+    private void dvAbrir(Uri u, String nombre, Video.Info info) {
+        dvUri = u;
+        dvNombre = nombre;
+        dvInfo = info;
+        dvPantalla();
+    }
+
+    private void dvInicio() {
+        nuevaPantalla("Dividir un video en partes", this::mostrarMenu);
+        String t = "Vamos a partir un video largo en partes de la duración que elijas. La imagen no "
+                + "se vuelve a comprimir: es rápido y no pierde calidad.";
+        texto(t);
+        guia(t);
+        boton("Elegir el video", () -> elegirVideo((u, i) -> dvAbrir(u, nombreDe(u), i),
+                this::dvInicio));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void dvManual() {
+        if (dvUri != null) dvPantalla();
+        else dvInicio();
+    }
+
+    private void dvPantalla() {
+        nuevaPantalla("Elegir la duración de las partes", this::mostrarMenu);
+        texto(textoVideo(dvNombre, dvInfo));
+        guia("Elige cuánto puede durar cada parte.");
+        ciclo("Duración de cada parte", DV_NOMBRES, () -> dvOpcion, v -> dvOpcion = v);
+        texto("Si elegiste Otra duración, escribe abajo cuántos segundos.");
+        final EditText otra = campoNombre("Segundos de cada parte, solo para Otra duración", dvOtra);
+        otra.setInputType(InputType.TYPE_CLASS_NUMBER);
+        boton("Calcular las partes", () -> {
+            dvOtra = otra.getText().toString().trim();
+            int seg = DV_SEGUNDOS[dvOpcion];
+            if (seg == 0) {
+                try {
+                    seg = Integer.parseInt(dvOtra);
+                } catch (NumberFormatException e) {
+                    seg = 0;
+                }
+            }
+            if (seg < 5) {
+                aviso("Escribe al menos 5 segundos.");
+                return;
+            }
+            if (dvInfo.seg <= seg) {
+                aviso("El video ya dura menos que eso: no hace falta dividirlo.");
+                return;
+            }
+            dvCalcular(seg);
+        });
+        boton("Elegir otro video", () -> elegirVideo((u, i) -> dvAbrir(u, nombreDe(u), i),
+                this::dvPantalla));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void dvCalcular(final int segundos) {
+        final Uri video = dvUri;
+        final long durUs = Math.round(dvInfo.seg * 1000000);
+        final long[][] r = new long[1][];
+        trabajar("Calculando los cortes", "Estoy buscando dónde se puede cortar el video.",
+                (p, c) -> r[0] = DivisorVideo.cortes(this, video, durUs, segundos * 1000000L, c),
+                () -> dvConfirmar(r[0]), this::dvPantalla);
+    }
+
+    private void dvConfirmar(final long[] cortes) {
+        nuevaPantalla("Revisar las partes", this::dvPantalla);
+        final int n = cortes.length - 1;
+        String t = "Saldrán " + n + " partes. La última dura "
+                + textoDuracion(Math.max(1, Math.round((cortes[n] - cortes[n - 1]) / 1e6)))
+                + ". Los cortes se hacen un poco antes del límite, donde el video lo permite, así "
+                + "que pueden caer a mitad de una palabra.";
+        texto(t);
+        guia(t);
+        for (int i = 0; i < n; i++) {
+            texto("Parte " + (i + 1) + " de " + n + ": de " + textoMomento(cortes[i] * Audio.HZ / 1000000)
+                    + " a " + textoMomento(cortes[i + 1] * Audio.HZ / 1000000) + ".");
+        }
+        boton("Guardar las " + n + " partes", () -> dvGuardar(cortes));
+        boton("Cambiar la duración", this::dvPantalla);
+    }
+
+    private void dvGuardar(final long[] cortes) {
+        final Uri video = dvUri;
+        final Video.Info info = dvInfo;
+        final int n = cortes.length - 1;
+        final String base = nombreArchivo(sinExtension(dvNombre), "Video");
+        final File pcm = cache("dv_sonido.pcm");
+        final File tramo = cache("dv_tramo.pcm");
+        final File m4a = cache("dv_tramo.m4a");
+        final File tmp = cache("dv_parte.mp4");
+        final List<Uri> hechas = new ArrayList<>();
+        final List<String> nombres = new ArrayList<>();
+        trabajar("Dividiendo el video", "Estoy guardando las partes. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        boolean copia = info.audio && VideoEdicion.audioCopiable(this, video);
+                        if (info.audio && !copia) Audio.decodificar(this, video, pcm, escalar(p, 0, 30), c);
+                        for (int i = 0; i < n; i++) {
+                            File nuevo = null;
+                            if (info.audio && !copia) {
+                                Audio.recortarPcm(pcm, tramo, cortes[i] * Audio.HZ / 1000000,
+                                        cortes[i + 1] * Audio.HZ / 1000000, null, c);
+                                Audio.pcmAM4a(tramo, m4a, null, c);
+                                nuevo = m4a;
+                            }
+                            VideoEdicion.copiar(this, video, nuevo, copia, info.giro, cortes[i],
+                                    i == n - 1 ? Long.MAX_VALUE : cortes[i + 1] - 1000, 1.0, tmp,
+                                    null, c);
+                            String nombre = base + " parte " + (i + 1) + " de " + n + ".mp4";
+                            Uri u = Audio.guardar(this, tmp, nombre, "video/mp4", true);
+                            hechas.add(u);
+                            nombres.add(Audio.nombreGuardado(this, u, nombre));
+                            p.porcentaje(30 + (i + 1) * 70 / n);
+                        }
+                    } finally {
+                        pcm.delete();
+                        tramo.delete();
+                        m4a.delete();
+                        tmp.delete();
+                    }
+                },
+                () -> dvResultado(hechas, nombres), this::dvPantalla);
+    }
+
+    private void dvResultado(final List<Uri> hechas, final List<String> nombres) {
+        nuevaPantalla("Video dividido", this::mostrarMenu);
+        String t = "Guardé " + hechas.size() + " partes en la carpeta Películas, dentro de la carpeta "
+                + Audio.CARPETA + ".";
+        texto(t);
+        guia("Listo. " + t);
+        for (int i = 0; i < hechas.size(); i++) {
+            final Uri u = hechas.get(i);
+            encabezado(nombres.get(i));
+            boton("Reproducir la parte " + (i + 1), () -> abrirArchivo(u, "video/mp4"));
+            boton("Compartir la parte " + (i + 1), () -> compartir(u, "video/mp4"));
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // VIDEO HORIZONTAL A VERTICAL (versión 2.3)
+    // =====================================================================
+
+    private static final String[] HV_MODOS = {
+        "Se ve completo, al centro, con barras negras arriba y abajo",
+        "Llena la pantalla con la parte del centro; se cortan los lados",
+        "Llena la pantalla con la parte izquierda",
+        "Llena la pantalla con la parte derecha"};
+
+    private Uri hvUri;
+    private String hvNombre;
+    private Video.Info hvInfo;
+    private int hvModo = 0;
+
+    private void hvAbrir(Uri u, String nombre, Video.Info info) {
+        hvUri = u;
+        hvNombre = nombre;
+        hvInfo = info;
+        hvPantalla();
+    }
+
+    private void hvInicio() {
+        nuevaPantalla("Video horizontal a vertical", this::mostrarMenu);
+        String t = "Vamos a pasar un video horizontal a vertical, como se usa en los estados de "
+                + "WhatsApp y en los videos cortos.";
+        texto(t);
+        guia(t);
+        boton("Elegir el video", () -> elegirVideo((u, i) -> hvAbrir(u, nombreDe(u), i),
+                this::hvInicio));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void hvManual() {
+        if (hvUri != null) hvPantalla();
+        else hvInicio();
+    }
+
+    private void hvPantalla() {
+        nuevaPantalla("Cómo quedará en vertical", this::mostrarMenu);
+        texto(textoVideo(hvNombre, hvInfo));
+        boolean acostado = hvInfo.giro == 90 || hvInfo.giro == 270;
+        int ancho = acostado ? hvInfo.alto : hvInfo.ancho;
+        int alto = acostado ? hvInfo.ancho : hvInfo.alto;
+        if (ancho <= alto) {
+            String t = "Este video ya es vertical o cuadrado.";
+            texto(t);
+            guia(t);
+        } else {
+            guia("Elige cómo quieres que quede.");
+            ciclo("Cómo queda", HV_MODOS, () -> hvModo, v -> hvModo = v);
+            int queda = (int) Math.round(100.0 * alto * 9 / 16 / ancho);
+            texto("Si eliges llenar la pantalla, se conserva cerca del " + Math.min(100, queda)
+                    + " por ciento del ancho y lo demás se corta.");
+            final EditText nombre = campoNombre("Nombre del video",
+                    nombreArchivo(sinExtension(hvNombre), "Video") + " vertical");
+            boton("Guardar el video vertical", () -> hvGuardar(nombre.getText().toString()));
+        }
+        boton("Elegir otro video", () -> elegirVideo((u, i) -> hvAbrir(u, nombreDe(u), i),
+                this::hvPantalla));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void hvGuardar(String escrito) {
+        final Uri video = hvUri;
+        final Video.Info info = hvInfo;
+        final int modo = hvModo;
+        final String nombre = nombreArchivo(escrito, "Video vertical") + ".mp4";
+        final File imagen = cache("hv_imagen.mp4");
+        final File pcm = cache("hv_sonido.pcm");
+        final File m4a = cache("hv_sonido.m4a");
+        final File salida = cache("hv_salida.mp4");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Pasando el video a vertical", "Estoy rehaciendo la imagen. Con videos largos "
+                + "tarda bastante. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        FotoEnVideo.aVertical(this, video, info, modo, imagen, escalar(p, 0, 85), c);
+                        boolean copia = info.audio && VideoEdicion.audioCopiable(this, video);
+                        File nuevo = null;
+                        if (info.audio && !copia) {
+                            Audio.decodificar(this, video, pcm, null, c);
+                            Audio.pcmAM4a(pcm, m4a, null, c);
+                            nuevo = m4a;
+                        }
+                        // La imagen nueva ya está derecha, sin giro.
+                        FotoEnVideo.ponerSonido(this, imagen, video, nuevo, copia, 0, info.seg,
+                                salida, c);
+                        resultado[0] = Audio.guardar(this, salida, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        imagen.delete();
+                        pcm.delete();
+                        m4a.delete();
+                        salida.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre, "", "Probar otra forma con el mismo video",
+                        this::hvPantalla),
+                this::hvPantalla);
     }
 
     // =====================================================================

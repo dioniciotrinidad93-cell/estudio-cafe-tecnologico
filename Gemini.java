@@ -405,6 +405,160 @@ final class Gemini {
         return generar(clave, modelos, partes, 90, can);
     }
 
+    // ---------- Describir un video (versión 2.3) ----------
+
+    private static final String SUBIDA = "https://generativelanguage.googleapis.com/upload/v1beta/files";
+
+    /** Lo más grande que se envía; los archivos de Gemini permiten hasta 2 GB en el nivel gratuito. */
+    static final long MAXIMO_VIDEO = 1024L * 1024 * 1024;
+
+    /**
+     * Sube el video a los archivos de Google con la clave de la persona, espera a que esté listo y
+     * devuelve la parte que se usa en la conversación. Google borra el archivo solo después de dos días.
+     */
+    static JSONObject subirVideo(Context c, Uri video, String mime, String clave,
+            Audio.Progreso prog, Audio.Cancelado can) throws Exception {
+        long largo = -1;
+        try (android.content.res.AssetFileDescriptor f =
+                c.getContentResolver().openAssetFileDescriptor(video, "r")) {
+            if (f != null) largo = f.getLength();
+        }
+        if (largo < 0) {
+            largo = 0;
+            byte[] b = new byte[1 << 16];
+            try (InputStream in = c.getContentResolver().openInputStream(video)) {
+                int n;
+                while ((n = in.read(b)) > 0) largo += n;
+            }
+        }
+        if (largo <= 0) throw new ErrorGemini("No pude leer el video.", 0);
+        if (largo > MAXIMO_VIDEO) {
+            throw new ErrorGemini("El video pesa más de 1 gigabyte. Divídelo en partes y describe "
+                    + "una por una.", 0);
+        }
+        String subida;
+        HttpURLConnection h = null;
+        try {
+            h = (HttpURLConnection) new URL(SUBIDA).openConnection();
+            h.setRequestMethod("POST");
+            h.setConnectTimeout(20000);
+            h.setReadTimeout(60000);
+            h.setRequestProperty("x-goog-api-key", clave);
+            h.setRequestProperty("X-Goog-Upload-Protocol", "resumable");
+            h.setRequestProperty("X-Goog-Upload-Command", "start");
+            h.setRequestProperty("X-Goog-Upload-Header-Content-Length", Long.toString(largo));
+            h.setRequestProperty("X-Goog-Upload-Header-Content-Type", mime);
+            h.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            h.setDoOutput(true);
+            try (OutputStream os = h.getOutputStream()) {
+                os.write("{\"file\":{\"display_name\":\"video de Estudio\"}}"
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+            int codigo = h.getResponseCode();
+            if (codigo != 200) throw errorDe(codigo, leer(h.getErrorStream()));
+            subida = h.getHeaderField("X-Goog-Upload-URL");
+        } catch (IOException e) {
+            throw new ErrorGemini("No pude conectar con Google. Revisa tu conexión a internet.", -2);
+        } finally {
+            if (h != null) h.disconnect();
+        }
+        if (subida == null) throw new ErrorGemini("Google no aceptó recibir el video.", 0);
+
+        JSONObject archivo;
+        h = null;
+        try {
+            h = (HttpURLConnection) new URL(subida).openConnection();
+            h.setRequestMethod("POST");
+            h.setConnectTimeout(20000);
+            h.setReadTimeout(300000);
+            h.setRequestProperty("X-Goog-Upload-Offset", "0");
+            h.setRequestProperty("X-Goog-Upload-Command", "upload, finalize");
+            h.setDoOutput(true);
+            h.setFixedLengthStreamingMode(largo);
+            byte[] b = new byte[1 << 16];
+            long hecho = 0;
+            int ultimo = -1;
+            try (InputStream in = c.getContentResolver().openInputStream(video);
+                    OutputStream os = h.getOutputStream()) {
+                int n;
+                while (hecho < largo && (n = in.read(b, 0, (int) Math.min(b.length, largo - hecho))) > 0) {
+                    if (can != null && can.si()) throw new Audio.Cancelacion();
+                    os.write(b, 0, n);
+                    hecho += n;
+                    int pct = (int) (hecho * 70 / largo);
+                    if (pct != ultimo && prog != null) {
+                        ultimo = pct;
+                        prog.porcentaje(pct);
+                    }
+                }
+            }
+            int codigo = h.getResponseCode();
+            if (codigo != 200) throw errorDe(codigo, leer(h.getErrorStream()));
+            archivo = new JSONObject(leer(h.getInputStream())).getJSONObject("file");
+        } catch (IOException e) {
+            throw new ErrorGemini("Se cortó el envío del video. Revisa tu conexión a internet.", -2);
+        } finally {
+            if (h != null) h.disconnect();
+        }
+
+        // Google prepara el video antes de poder usarlo.
+        for (int i = 0; "PROCESSING".equals(archivo.optString("state")) && i < 200; i++) {
+            esperar(3, can);
+            archivo = new JSONObject(pedir("GET", BASE + "/" + archivo.getString("name"), clave,
+                    null, 30));
+            if (prog != null) prog.porcentaje(Math.min(85, 70 + i));
+        }
+        if (!"ACTIVE".equals(archivo.optString("state"))) {
+            throw new ErrorGemini("Google no pudo preparar este video. Prueba con uno más corto.", 0);
+        }
+        JSONObject f = new JSONObject();
+        f.put("mimeType", archivo.optString("mimeType", mime));
+        f.put("fileUri", archivo.getString("uri"));
+        return new JSONObject().put("fileData", f);
+    }
+
+    /** Describe el video ya subido y deja la conversación en contenidos, para seguir preguntando. */
+    static String describirVideo(JSONObject videoSubido, String clave, String[] modelos, int detalle,
+            int idioma, JSONArray contenidos, Audio.Cancelado can) throws Exception {
+        String p = "Describe este video en " + lenguaDe(idioma) + ", pensando en una persona ciega "
+                + "que quiere saber qué se ve, quizá para revisarlo antes de publicarlo. ";
+        if (detalle == 1) {
+            p += "Hazlo con detalle y en orden, indicando el momento (minutos y segundos) de cada "
+                    + "escena: personas (apariencia, ropa, gestos, si se ven completas), lugar, "
+                    + "objetos, colores, acciones y todo texto que aparezca en pantalla. Cuenta también "
+                    + "en pocas palabras qué se escucha. ";
+        } else {
+            p += "Haz un resumen breve de pocas frases: de qué trata, qué se ve y qué texto aparece. ";
+        }
+        p += "Termina diciendo si la imagen se ve nítida, bien iluminada y bien encuadrada, o qué "
+                + "problema tiene. No identifiques a nadie por su rostro y no inventes lo que no se "
+                + "ve. Responde en texto plano, sin Markdown ni listas.";
+        JSONArray partes = new JSONArray();
+        partes.put(videoSubido);
+        partes.put(texto(p));
+        JSONArray nueva = new JSONArray().put(turno("user", partes));
+        String r = generarContenidos(clave, modelos, nueva, 300, can);
+        while (contenidos.length() > 0) contenidos.remove(contenidos.length() - 1);
+        contenidos.put(nueva.get(0));
+        contenidos.put(turno("model", new JSONArray().put(texto(r))));
+        return r;
+    }
+
+    static String preguntarSobreVideo(String clave, String[] modelos, JSONArray contenidos,
+            String pregunta, int idioma, Audio.Cancelado can) throws Exception {
+        String p = pregunta.trim() + "\n\n(Responde en " + lenguaDe(idioma) + ", sobre el video de "
+                + "esta conversación, en texto plano, sin Markdown ni listas, y di el momento cuando "
+                + "ayude. Si lo que se pregunta no se ve ni se oye, dilo, y no inventes. No "
+                + "identifiques a nadie por su rostro.)";
+        JSONObject turnoPregunta = turno("user", new JSONArray().put(texto(p)));
+        JSONArray copia = new JSONArray(contenidos.toString());
+        copia.put(turnoPregunta);
+        String r = generarContenidos(clave, modelos, copia, 300, can);
+        contenidos.put(turnoPregunta);
+        contenidos.put(turno("model", new JSONArray().put(texto(r))));
+        return r;
+    }
+
     // ---------- Conversar sobre una imagen ----------
 
     /**

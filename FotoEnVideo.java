@@ -1058,6 +1058,16 @@ final class FotoEnVideo {
     private static void recodificar(Context c, Uri video, Video.Info info, long[] bordes,
             Preparar preparar, File temporal, Audio.Progreso prog, Audio.Cancelado can)
             throws Exception {
+        recodificar(c, video, info, bordes, preparar, null, temporal, prog, can);
+    }
+
+    /**
+     * Igual, pero si salida no es null el video se guarda con ese tamaño {ancho, alto}; el pintor
+     * recibe los cuadros del tamaño original y devuelve los del tamaño de salida.
+     */
+    private static void recodificar(Context c, Uri video, Video.Info info, long[] bordes,
+            Preparar preparar, int[] salida, File temporal, Audio.Progreso prog,
+            Audio.Cancelado can) throws Exception {
         MediaExtractor ex = new MediaExtractor();
         MediaCodec dec = null;
         Salida s = new Salida();
@@ -1078,13 +1088,22 @@ final class FotoEnVideo {
 
             // El tamaño original, o uno más pequeño si el codificador del teléfono no lo acepta.
             int[] t = null;
+            int[] ts = null; // el tamaño con el que se guarda
             for (int lado : new int[] {LADO_MAX, 1280, 854}) {
                 t = tamanoBase(info, lado);
-                s.enc = crearCodificador(c, video, fv, t[0], t[1]);
+                if (salida != null) {
+                    double f = Math.min(1.0, (double) lado / Math.max(salida[0], salida[1]));
+                    ts = new int[] {((int) Math.round(salida[0] * f)) & ~1,
+                        ((int) Math.round(salida[1] * f)) & ~1};
+                } else {
+                    ts = t;
+                }
+                s.enc = crearCodificador(c, video, fv, ts[0], ts[1]);
                 if (s.enc == null) {
                     // Muchos codificadores piden medidas múltiplos de 16.
-                    t = new int[] {Math.max(16, t[0] & ~15), Math.max(16, t[1] & ~15)};
-                    s.enc = crearCodificador(c, video, fv, t[0], t[1]);
+                    ts = new int[] {Math.max(16, ts[0] & ~15), Math.max(16, ts[1] & ~15)};
+                    s.enc = crearCodificador(c, video, fv, ts[0], ts[1]);
+                    if (salida == null) t = ts;
                 }
                 if (s.enc != null) break;
             }
@@ -1094,10 +1113,10 @@ final class FotoEnVideo {
             }
             final int w = t[0];
             final int h = t[1];
-            s.w = w;
-            s.h = h;
+            s.w = ts[0];
+            s.h = ts[1];
 
-            final Pintor pintor = preparar.para(w, h);
+            final Pintor pintor = salida == null ? preparar.para(w, h) : preparar.para(s.w, s.h);
 
             s.enc.start();
             temporal.delete();
@@ -1219,6 +1238,79 @@ final class FotoEnVideo {
             s.cerrar();
             cerrar(ex);
         }
+    }
+
+    // ---------- Video horizontal a vertical (versión 2.3) ----------
+
+    /**
+     * Escribe en temporal el video en vertical (9 por 16), ya derecho. modo 0: el video completo, al
+     * centro, con barras negras; 1: llena la pantalla con el centro; 2: con la izquierda; 3: con la
+     * derecha. No escribe el sonido.
+     */
+    static void aVertical(Context c, Uri video, Video.Info info, int modo, File temporal,
+            Audio.Progreso prog, Audio.Cancelado can) throws Exception {
+        final boolean acostado = acostado(info.giro);
+        final int[] base = tamanoBase(info, LADO_MAX);
+        final int vw = acostado ? base[1] : base[0];
+        final int vh = acostado ? base[0] : base[1];
+        if (vw <= vh) throw new Exception("Este video ya es vertical o cuadrado.");
+        final int[] salida = Math.max(vw, vh) >= 1600
+                ? new int[] {1080, 1920} : new int[] {720, 1280};
+        recodificar(c, video, info, new long[0], (ow, oh) -> {
+            // El pintor trabaja con los planos tal como están grabados (sw por sh).
+            final int sw = base[0];
+            final int sh = base[1];
+            final int[] mapaY = mapaVertical(info.giro, sw, sh, vw, vh, ow, oh, modo);
+            final int[] mapaC = mapaVertical(info.giro, sw / 2, sh / 2, vw / 2, vh / 2,
+                    ow / 2, oh / 2, modo);
+            final Cuadro trabajo = new Cuadro(ow, oh);
+            return new Pintor() {
+                @Override
+                public int tramo(long pts) {
+                    return 0;
+                }
+
+                @Override
+                public Cuadro pintar(int tramo, Cuadro cuadro) {
+                    for (int i = 0; i < mapaY.length; i++) {
+                        trabajo.y[i] = mapaY[i] < 0 ? 16 : cuadro.y[mapaY[i]];
+                    }
+                    for (int i = 0; i < mapaC.length; i++) {
+                        trabajo.u[i] = mapaC[i] < 0 ? (byte) 128 : cuadro.u[mapaC[i]];
+                        trabajo.v[i] = mapaC[i] < 0 ? (byte) 128 : cuadro.v[mapaC[i]];
+                    }
+                    return trabajo;
+                }
+            };
+        }, salida, temporal, prog, can);
+    }
+
+    /** Para cada punto de la salida vertical, de qué punto del plano grabado sale; -1 es barra negra. */
+    private static int[] mapaVertical(int giro, int sw, int sh, int vw, int vh, int ow, int oh,
+            int modo) {
+        double f = modo == 0 ? Math.min((double) ow / vw, (double) oh / vh)
+                : Math.max((double) ow / vw, (double) oh / vh);
+        double anchoVisto = vw * f;
+        double altoVisto = vh * f;
+        double x0 = (ow - anchoVisto) / 2;
+        if (modo == 2) x0 = 0;
+        if (modo == 3) x0 = ow - anchoVisto;
+        double y0 = (oh - altoVisto) / 2;
+        int[] m = new int[ow * oh];
+        for (int y = 0; y < oh; y++) {
+            for (int x = 0; x < ow; x++) {
+                double px = (x + 0.5 - x0) / f;
+                double py = (y + 0.5 - y0) / f;
+                if (px < 0 || py < 0 || px >= vw || py >= vh) {
+                    m[y * ow + x] = -1;
+                    continue;
+                }
+                int[] o = aOrigenDesdeVisto(giro, (int) px, (int) py, sw, sh);
+                m[y * ow + x] = Math.max(0, Math.min(sh - 1, o[1])) * sw
+                        + Math.max(0, Math.min(sw - 1, o[0]));
+            }
+        }
+        return m;
     }
 
     /**

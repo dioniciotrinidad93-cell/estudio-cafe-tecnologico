@@ -1,5 +1,1 @@
-Versión 2.2 de Estudio Café Tecnológico.
-Nuevo: subtítulos automáticos para un video, con revisión antes de guardar.
-Nuevo: sincronizar las fotos con el audio usando Gemini, y revisarlas escuchando.
-Nuevo: fundidos al unir videos, con un sonido opcional en cada cambio.
-Nuevo: cambiar el fondo de una foto de perfil.
+Versión 2.3: describir videos con Gemini, dividirlos en partes, pasarlos a vertical y efectos sin tapar la voz en videos.
