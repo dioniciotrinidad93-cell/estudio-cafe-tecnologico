@@ -11,6 +11,8 @@
 
     <!-- Para la lista de audios del teléfono (versión 1.3). -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!-- Para la lista de videos del teléfono (versión 2.4). -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 

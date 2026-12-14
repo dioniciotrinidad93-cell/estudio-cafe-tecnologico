@@ -901,11 +901,11 @@ public class MainActivity extends Activity {
                     : "Audios que guardó esta aplicación hace poco");
             acciones.add(0);
         }
-        if (esAudio) {
-            // Desde la versión 1.3 un audio también se puede elegir de la lista de audios del teléfono.
-            opciones.add("Lista de audios del teléfono: todos o por carpetas");
-            acciones.add(1);
-        }
+        // Desde la versión 1.3 un audio también se puede elegir de la lista de audios del teléfono, y
+        // desde la 2.4 un video de la lista de videos.
+        opciones.add(esVideo ? "Lista de videos del teléfono: todos o por carpetas"
+                : "Lista de audios del teléfono: todos o por carpetas");
+        acciones.add(1);
         opciones.add("Archivos: las carpetas del teléfono");
         acciones.add(2);
         if (opciones.size() == 1) {
@@ -921,7 +921,7 @@ public class MainActivity extends Activity {
                     if (accion == 0) {
                         elegirReciente(recientes, esVideo, varios, alElegir, alternativa);
                     } else if (accion == 1) {
-                        abrirListaAudios(varios, alElegir, alternativa);
+                        abrirListaAudios(esVideo, varios, alElegir, alternativa);
                     } else {
                         alternativa.run();
                     }
@@ -1148,6 +1148,7 @@ public class MainActivity extends Activity {
                 || pedido == PEDIDO_PAUSAS
                 || pedido == PEDIDO_AMPLIFICAR
                 || pedido == PEDIDO_TONO
+                || pedido == PEDIDO_DESVANECER
                 || (pedido >= PEDIDO_RECORTE && pedido <= PEDIDO_VELOCIDAD))) {
             aviso("La aplicación se reinició mientras elegías el archivo. Vuelve a elegirlo, por favor.");
             return;
@@ -1404,6 +1405,9 @@ public class MainActivity extends Activity {
         boton("Cambiar el tono del sonido de un video", () -> entrar(this::tvInicio, this::tvManual));
         boton("Agregar efectos de sonido a un video", () -> entrar(this::evInicio, this::evManual));
         boton("Lista de audios del teléfono", this::menuListaAudios);
+        boton("Lista de videos del teléfono", this::menuListaVideos);
+        boton("Desvanecer el inicio y el final de un audio", () ->
+                entrar(this::fdInicio, this::fdManual));
         boton("Agregar efectos de sonido propios a un audio (Mis efectos)", () ->
                 entrar(this::efInicio, this::efManual));
         boton("Crear un efecto de sonido con ElevenLabs", () -> entrar(this::gsInicio, this::gsManual));
@@ -1817,6 +1821,9 @@ public class MainActivity extends Activity {
                         this::mostrarMenu));
         boton("Cambiarle el tono", () ->
                 taCargar(u, nombre, () -> empezar(this::taPasoTono, this::taManual),
+                        this::mostrarMenu));
+        boton("Desvanecerlo al inicio y al final", () ->
+                fdCargar(u, nombre, () -> empezar(this::fdPasoTiempos, this::fdManual),
                         this::mostrarMenu));
         boton("Unirlo con otros audios", () ->
                 uaAgregar(Collections.singletonList(u),
@@ -5999,7 +6006,9 @@ public class MainActivity extends Activity {
         "Fondo de foto: cambia lo que está detrás de ti en una foto de perfil.",
         "Describir un video: cuenta con Gemini lo que se ve en un video y responde preguntas.",
         "Dividir un video: lo parte en trozos de la duración que elijas.",
-        "Video vertical: pasa un video horizontal a vertical."
+        "Video vertical: pasa un video horizontal a vertical.",
+        "Desvanecer un audio: el sonido entra poco a poco al inicio y se apaga poco a poco al final.",
+        "Lista de videos: muestra los videos del teléfono, todos o por carpetas."
     };
 
     /** Palabras que activan cada comando, sin acentos ni mayúsculas. El primero que coincide gana. */
@@ -6076,6 +6085,12 @@ public class MainActivity extends Activity {
 
     private void cvEjecutar(int i) {
         switch (i) {
+            case 41:
+                entrar(this::fdInicio, this::fdManual);
+                break;
+            case 42:
+                menuListaVideos();
+                break;
             case 38:
                 entrar(this::dxInicio, this::dxManual);
                 break;
@@ -6334,9 +6349,76 @@ public class MainActivity extends Activity {
         boton("Agregar efectos desde mi teléfono", () ->
                 elegirArchivo(PEDIDO_EFECTO_PROPIO, "audio/*", true, uris ->
                         efAgregar(uris, refrescar)));
+        if (nombres.length > 0) {
+            boton("Exportar mis efectos", () -> efExportarMis(refrescar));
+        }
         for (final String n : nombres) {
             boton("Efecto: " + n, () -> efOpciones(n, refrescar));
         }
+    }
+
+    // ----- Exportar efectos (versión 2.4) -----
+
+    private void efExportarMis(final Runnable regreso) {
+        new AlertDialog.Builder(this)
+                .setTitle("Exportar mis efectos")
+                .setItems(new String[] {"Todos los efectos", "Elegir cuáles"}, (d, cual) -> {
+                    if (cual == 0) efComprimir(Arrays.asList(efLista()), regreso);
+                    else efElegirExportar(regreso);
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void efElegirExportar(final Runnable regreso) {
+        final File[] todos = efLista();
+        final String[] nombres = efNombres();
+        final boolean[] marcados = new boolean[todos.length];
+        new AlertDialog.Builder(this)
+                .setTitle("Marca los efectos que quieres exportar")
+                .setMultiChoiceItems(nombres, marcados, (d, k, m) -> marcados[k] = m)
+                .setPositiveButton("Exportar los marcados", (d, w) -> {
+                    List<File> elegidos = new ArrayList<>();
+                    for (int i = 0; i < todos.length; i++) {
+                        if (marcados[i]) elegidos.add(todos[i]);
+                    }
+                    if (elegidos.isEmpty()) aviso("No marcaste ningún efecto.");
+                    else efComprimir(elegidos, regreso);
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void efComprimir(final List<File> efectos, final Runnable regreso) {
+        final File zip = cache("efectos_exportados.zip");
+        final File wav = cache("efecto_exportado.wav");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Exportando tus efectos",
+                "Estoy juntando los efectos en un archivo ZIP. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        zip.delete();
+                        ExportarEfectos.comprimir(efectos, zip, wav, p, c);
+                        resultado[0] = ExportarEfectos.guardar(this, zip,
+                                "Mis efectos Cafe Tecnologico.zip");
+                        p.porcentaje(100);
+                    } finally {
+                        zip.delete();
+                    }
+                },
+                () -> efExportado(resultado[0], efectos.size(), regreso), regreso);
+    }
+
+    private void efExportado(final Uri uri, int cuantos, final Runnable regreso) {
+        final String guardado = Audio.nombreGuardado(this, uri, "Mis efectos Cafe Tecnologico.zip");
+        nuevaPantalla("Efectos exportados", regreso);
+        String t = "Exporté " + cuantos + (cuantos == 1 ? " efecto" : " efectos") + " en el archivo "
+                + guardado + ". Está en la carpeta Descargas, dentro de la carpeta " + Audio.CARPETA
+                + ". Cada efecto va en WAV, con su mismo nombre.";
+        texto(t);
+        guia("Listo. " + t);
+        boton("Compartir el archivo", () -> compartir(uri, "application/zip"));
+        boton("Volver", regreso);
     }
 
     private void efAgregar(final List<Uri> uris, final Runnable refrescar) {
@@ -9830,6 +9912,11 @@ public class MainActivity extends Activity {
      */
     private int cvBuscar(String n) {
         boolean video = n.contains("video");
+        if (n.contains("desvanec") || n.contains("fundido")) return 41;
+        if (n.contains("lista de video") || n.contains("lista de los video")
+                || n.contains("mis videos")) {
+            return 42;
+        }
         if (n.contains("subtitul")) return 36;
         if (video && n.contains("describ")) return 38;
         if (video && (n.contains("dividir") || n.contains("divide") || n.contains("en partes"))) {
@@ -10039,9 +10126,13 @@ public class MainActivity extends Activity {
     private Runnable alConcederAudios;
     private Runnable alNegarAudios;
 
-    private String permisoAudios() {
-        return Build.VERSION.SDK_INT >= 33 ? "android.permission.READ_MEDIA_AUDIO"
-                : Manifest.permission.READ_EXTERNAL_STORAGE;
+    /** La lista abierta es de videos (versión 2.4) y no de audios. */
+    private boolean laVideo;
+
+    private String permisoLista() {
+        if (Build.VERSION.SDK_INT < 33) return Manifest.permission.READ_EXTERNAL_STORAGE;
+        return laVideo ? "android.permission.READ_MEDIA_VIDEO"
+                : "android.permission.READ_MEDIA_AUDIO";
     }
 
     private void respuestaPermisoAudios() {
@@ -10049,36 +10140,47 @@ public class MainActivity extends Activity {
         Runnable no = alNegarAudios;
         alConcederAudios = null;
         alNegarAudios = null;
-        if (checkSelfPermission(permisoAudios()) == PackageManager.PERMISSION_GRANTED) {
+        if (checkSelfPermission(permisoLista()) == PackageManager.PERMISSION_GRANTED) {
             if (si != null) si.run();
         } else {
-            aviso("Sin el permiso de música y audio no puedo mostrar la lista. Puedes dárselo a la "
-                    + "aplicación en los ajustes del teléfono, en Permisos.");
+            aviso("Sin el permiso de " + (laVideo ? "fotos y videos" : "música y audio")
+                    + " no puedo mostrar la lista. Puedes dárselo a la aplicación en los ajustes del "
+                    + "teléfono, en Permisos.");
             if (no != null) no.run();
         }
     }
 
     /** El botón del menú principal: se elige un audio y después qué hacer con él. */
     private void menuListaAudios() {
-        abrirListaAudios(false, uris -> {
+        abrirListaAudios(false, false, uris -> {
             Uri u = uris.get(0);
             menuCompartido(u, nombreDe(u), null, false, true);
         }, null);
     }
 
+    /** El botón del menú principal: se elige un video y después qué hacer con él. */
+    private void menuListaVideos() {
+        abrirListaAudios(true, false, uris -> {
+            final Uri u = uris.get(0);
+            final String nombre = nombreDe(u);
+            conVideo(u, info -> menuCompartido(u, nombre, info, false, true));
+        }, null);
+    }
+
     /** Pide el permiso si hace falta, lee los audios y muestra las formas de verlos. */
-    private void abrirListaAudios(final boolean varios, final Consumer<List<Uri>> alElegir,
-            final Runnable siNoSePuede) {
-        if (checkSelfPermission(permisoAudios()) != PackageManager.PERMISSION_GRANTED) {
-            alConcederAudios = () -> abrirListaAudios(varios, alElegir, siNoSePuede);
+    private void abrirListaAudios(final boolean video, final boolean varios,
+            final Consumer<List<Uri>> alElegir, final Runnable siNoSePuede) {
+        laVideo = video;
+        if (checkSelfPermission(permisoLista()) != PackageManager.PERMISSION_GRANTED) {
+            alConcederAudios = () -> abrirListaAudios(video, varios, alElegir, siNoSePuede);
             alNegarAudios = siNoSePuede;
-            requestPermissions(new String[] {permisoAudios()}, PEDIDO_PERMISO_AUDIOS);
+            requestPermissions(new String[] {permisoLista()}, PEDIDO_PERMISO_AUDIOS);
             return;
         }
         final boolean[] cancelado = {false};
         final AlertDialog espera = new AlertDialog.Builder(this)
-                .setTitle("Buscando tus audios")
-                .setMessage("Estoy leyendo la lista de audios del teléfono. Un momento.")
+                .setTitle("Buscando tus " + laCosas())
+                .setMessage("Estoy leyendo la lista de " + laCosas() + " del teléfono. Un momento.")
                 .setNegativeButton("Cancelar", (d, w) -> cancelado[0] = true)
                 .setCancelable(false)
                 .create();
@@ -10088,9 +10190,9 @@ public class MainActivity extends Activity {
             List<ListaAudios.Pieza> lista = null;
             String error = null;
             try {
-                lista = ListaAudios.leer(this);
+                lista = ListaAudios.leer(this, video);
             } catch (Throwable e) {
-                Registro.error("leer la lista de audios", e);
+                Registro.error("leer la lista de " + (video ? "videos" : "audios"), e);
                 error = textoError(e);
             }
             final List<ListaAudios.Pieza> r = lista;
@@ -10103,9 +10205,9 @@ public class MainActivity extends Activity {
                 }
                 if (cancelado[0] || id != pantallaId || isFinishing() || isDestroyed()) return;
                 if (falla != null) {
-                    aviso("No pude leer la lista de audios. " + falla);
+                    aviso("No pude leer la lista de " + laCosas() + ". " + falla);
                 } else if (r.isEmpty()) {
-                    aviso("No encontré audios en el teléfono.");
+                    aviso("No encontré " + laCosas() + " en el teléfono.");
                 } else {
                     laFormas(r, varios, alElegir);
                 }
@@ -10117,13 +10219,13 @@ public class MainActivity extends Activity {
             final Consumer<List<Uri>> alElegir) {
         final Runnable volverAqui = () -> laFormas(todos, varios, alElegir);
         new AlertDialog.Builder(this)
-                .setTitle(todos.size() == 1 ? "Hay 1 audio" : "Hay " + todos.size() + " audios")
+                .setTitle("Hay " + laCuantos(todos.size()))
                 .setItems(new String[] {"Todos, del más reciente al más antiguo", "Todos, por nombre",
                     "Por carpetas", "Buscar por nombre"}, (d, cual) -> {
                         if (cual == 0) {
-                            laElegir("Audios recientes", todos, true, varios, alElegir, volverAqui);
+                            laElegir(laVideo ? "Videos recientes" : "Audios recientes", todos, true, varios, alElegir, volverAqui);
                         } else if (cual == 1) {
-                            laElegir("Audios por nombre", laPorNombre(todos), true, varios, alElegir,
+                            laElegir(laVideo ? "Videos por nombre" : "Audios por nombre", laPorNombre(todos), true, varios, alElegir,
                                     volverAqui);
                         } else if (cual == 2) {
                             laCarpetas(todos, varios, alElegir, volverAqui);
@@ -10133,6 +10235,15 @@ public class MainActivity extends Activity {
                     })
                 .setNegativeButton("Cancelar", null)
                 .show();
+    }
+
+    private String laCosas() {
+        return laVideo ? "videos" : "audios";
+    }
+
+    private String laCuantos(int n) {
+        String una = laVideo ? "video" : "audio";
+        return n + " " + (n == 1 ? una : una + "s");
     }
 
     private static List<ListaAudios.Pieza> laPorNombre(List<ListaAudios.Pieza> l) {
@@ -10156,11 +10267,10 @@ public class MainActivity extends Activity {
         final List<String> carpetas = new ArrayList<>(mapa.keySet());
         String[] etiquetas = new String[carpetas.size()];
         for (int i = 0; i < etiquetas.length; i++) {
-            int n = mapa.get(carpetas.get(i)).size();
-            etiquetas[i] = carpetas.get(i) + ", " + n + (n == 1 ? " audio" : " audios");
+            etiquetas[i] = carpetas.get(i) + ", " + laCuantos(mapa.get(carpetas.get(i)).size());
         }
         new AlertDialog.Builder(this)
-                .setTitle("Carpetas con audios")
+                .setTitle("Carpetas con " + laCosas())
                 .setItems(etiquetas, (d, k) -> laElegir(carpetas.get(k),
                         laPorNombre(mapa.get(carpetas.get(k))), false, varios, alElegir,
                         () -> laCarpetas(todos, varios, alElegir, atras)))
@@ -10172,9 +10282,9 @@ public class MainActivity extends Activity {
             final Consumer<List<Uri>> alElegir, final Runnable atras) {
         final EditText campo = new EditText(this);
         campo.setSingleLine(true);
-        campo.setHint("Parte del nombre del audio");
+        campo.setHint("Parte del nombre del " + (laVideo ? "video" : "audio"));
         new AlertDialog.Builder(this)
-                .setTitle("Buscar un audio")
+                .setTitle(laVideo ? "Buscar un video" : "Buscar un audio")
                 .setView(campo)
                 .setPositiveButton("Buscar", (d, w) -> {
                     String q = normalizar(campo.getText().toString());
@@ -10183,7 +10293,7 @@ public class MainActivity extends Activity {
                         if (!q.isEmpty() && normalizar(p.nombre).contains(q)) r.add(p);
                     }
                     if (r.isEmpty()) {
-                        aviso("No encontré audios con ese nombre.");
+                        aviso("No encontré " + laCosas() + " con ese nombre.");
                         laBuscar(todos, varios, alElegir, atras);
                     } else {
                         laElegir(r.size() == 1 ? "1 resultado" : r.size() + " resultados", r, true,
@@ -10215,7 +10325,7 @@ public class MainActivity extends Activity {
             });
             b.setPositiveButton("Usar los marcados", (d, w) -> {
                 if (marcados.isEmpty()) {
-                    aviso("No marcaste ningún audio.");
+                    aviso("No marcaste ningún " + (laVideo ? "video." : "audio."));
                     atras.run();
                     return;
                 }
@@ -11188,13 +11298,87 @@ public class MainActivity extends Activity {
 
     // ---------- Qué hacer con un video recién guardado (versión 2.3) ----------
 
+    private static final String[] OPCIONES_VIDEO = {
+        "Describirlo con Gemini y hacerle preguntas",
+        "Cambiar la velocidad",
+        "Subirle el volumen",
+        "Cambiar el tono del sonido",
+        "Agregarle efectos de sonido",
+        "Agregarle un audio",
+        "Ponerle texto",
+        "Subtítulos automáticos",
+        "Recortarlo",
+        "Poner una foto en un tramo",
+        "Dividirlo en partes",
+        "Pasarlo a vertical",
+        "Convertirlo en audio"
+    };
+
+    /**
+     * Desde la versión 2.4 (sugerencia de Camila), las herramientas de video están junto al video
+     * recién creado, en una sola lista para no llenar la pantalla.
+     */
     private void botonesDelVideo(final Uri uri, final String nombre) {
-        boton("Describir este video con Gemini y hacerle preguntas", () ->
-                conVideo(uri, info -> dxAbrir(uri, nombre, info)));
-        boton("Dividir este video en partes", () ->
-                conVideo(uri, info -> dvAbrir(uri, nombre, info)));
-        boton("Pasar este video a vertical", () ->
-                conVideo(uri, info -> hvAbrir(uri, nombre, info)));
+        boton("Más opciones para este video", () -> opcionesDelVideo(uri, nombre));
+    }
+
+    private void opcionesDelVideo(final Uri u, final String nombre) {
+        new AlertDialog.Builder(this)
+                .setTitle("¿Qué quieres hacer con " + nombre + "?")
+                .setItems(OPCIONES_VIDEO, (d, cual) ->
+                        conVideo(u, info -> hacerConVideo(cual, u, nombre, info)))
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void hacerConVideo(int cual, Uri u, String nombre, Video.Info info) {
+        final Runnable menu = this::mostrarMenu;
+        switch (cual) {
+            case 0:
+                dxAbrir(u, nombre, info);
+                break;
+            case 1:
+                svCargar(u, nombre, info,
+                        () -> empezar(this::svPasoVelocidad, this::svManual), menu);
+                break;
+            case 2:
+                voCargar(u, nombre, info, () -> empezar(this::voPasoVolumen, this::voManual), menu);
+                break;
+            case 3:
+                tvCargar(u, nombre, info, () -> empezar(this::tvPasoTono, this::tvManual), menu);
+                break;
+            case 4:
+                evCargar(u, nombre, info,
+                        () -> empezar(this::evPasoBiblioteca, this::evManual), menu);
+                break;
+            case 5:
+                avUsarVideo(u, nombre, info);
+                aviso("Video elegido: " + nombre);
+                empezar(this::avPasoAudio, this::avManual);
+                break;
+            case 6:
+                txCargar(u, nombre, info, () -> empezar(this::txPasoTextos, this::txManual), menu);
+                break;
+            case 7:
+                sbCargar(u, nombre, info, () -> empezar(this::sbPasoCrear, this::sbManual), menu);
+                break;
+            case 8:
+                rvCargar(u, nombre, info, () -> empezar(this::rvPasoTramo, this::rvManual), menu);
+                break;
+            case 9:
+                fvCargar(u, nombre, info, () -> empezar(this::fvPasoTramo, this::fvManual), menu);
+                break;
+            case 10:
+                dvAbrir(u, nombre, info);
+                break;
+            case 11:
+                hvAbrir(u, nombre, info);
+                break;
+            default:
+                eaUsarVideo(u, nombre, info);
+                aviso("Video elegido: " + nombre);
+                empezar(this::eaPasoGuardar, this::eaManual);
+        }
     }
 
     private void conVideo(final Uri u, final Consumer<Video.Info> seguir) {
@@ -11508,6 +11692,8 @@ public class MainActivity extends Activity {
             encabezado(nombres.get(i));
             boton("Reproducir la parte " + (i + 1), () -> abrirArchivo(u, "video/mp4"));
             boton("Compartir la parte " + (i + 1), () -> compartir(u, "video/mp4"));
+            final String nombreParte = nombres.get(i);
+            boton("Más opciones para la parte " + (i + 1), () -> opcionesDelVideo(u, nombreParte));
         }
         boton("Volver al menú", this::mostrarMenu);
     }
@@ -14193,6 +14379,188 @@ public class MainActivity extends Activity {
         fpBloqueFondo(this::fpManual);
         encabezado("Revisar y guardar");
         fpBloqueRevisar(this::fpManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // DESVANECER EL INICIO Y EL FINAL DE UN AUDIO (versión 2.4, sugerencia de Ednita Castillo)
+    // =====================================================================
+
+    private static final int PEDIDO_DESVANECER = 21;
+    private static final int[] FD_SEGUNDOS = {0, 1, 2, 3, 5, 8, 10};
+    private static final String[] FD_OPCIONES = {"sin desvanecer", "1 segundo", "2 segundos",
+        "3 segundos", "5 segundos", "8 segundos", "10 segundos"};
+
+    private String fdNombre;
+    private File fdPcm;
+    private long fdMarcos;
+    private int fdEntrada = 2; // posición en FD_SEGUNDOS
+    private int fdSalida = 3;
+    private int fdFormato = 0;
+    private String fdNombreSalida = "Audio desvanecido";
+
+    private void fdCargar(final Uri u, final String nombre, final Runnable alTerminar,
+            final Runnable atras) {
+        final File pcm = cache("desvanecer.pcm");
+        prepararAudio(u, nombre, pcm, marcos -> {
+            fdNombre = nombre;
+            fdPcm = pcm;
+            fdMarcos = marcos;
+            String base = sinExtension(nombre);
+            fdNombreSalida = base.isEmpty() ? "Audio desvanecido" : base + " desvanecido";
+            alTerminar.run();
+        }, atras);
+    }
+
+    /** Cuántos marcos dura el desvanecimiento; nunca más de la mitad del audio. */
+    private long fdDuracion(int posicion) {
+        return Math.min((long) FD_SEGUNDOS[posicion] * Audio.HZ, fdMarcos / 2);
+    }
+
+    private void fdBloqueAudio(final Runnable refrescar) {
+        boolean hay = fdPcm != null;
+        texto(hay ? "Audio: " + fdNombre + ". Dura " + duracion(fdMarcos) + "."
+                : "Todavía no elegiste el audio.");
+        boton(hay ? "Cambiar el audio" : "Elegir el audio", () ->
+                elegirArchivo(PEDIDO_DESVANECER, "audio/*", false, uris ->
+                        fdCargar(uris.get(0), nombreDe(uris.get(0)), refrescar, refrescar)));
+    }
+
+    private void fdBloqueTiempos() {
+        ciclo("Al inicio", FD_OPCIONES, () -> fdEntrada, v -> fdEntrada = v);
+        ciclo("Al final", FD_OPCIONES, () -> fdSalida, v -> fdSalida = v);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar cómo empieza", () -> fdOir(true, estado));
+        boton("Escuchar cómo termina", () -> fdOir(false, estado));
+        boton("Detener", () -> {
+            detenerVista();
+            estado.setText("Detenido.");
+        });
+    }
+
+    private void fdOir(boolean inicio, final TextView estado) {
+        try {
+            if (tts != null) tts.stop();
+            final int id = pantallaId;
+            long largo = fdDuracion(inicio ? fdEntrada : fdSalida);
+            int segundos = (int) (largo / Audio.HZ) + 5;
+            long desde = inicio ? 0 : Math.max(0, fdMarcos - (long) segundos * Audio.HZ);
+            short[] datos = Audio.tramo(fdPcm, desde, segundos);
+            Desvanecer.aplicar(datos, desde, fdMarcos, fdDuracion(fdEntrada), fdDuracion(fdSalida));
+            estado.setText(inicio ? "Escuchando el inicio." : "Escuchando el final.");
+            reproducir(datos, () -> {
+                if (id == pantallaId) estado.setText("Terminó la vista previa.");
+            });
+        } catch (Throwable e) {
+            estado.setText("No pude reproducir el audio. " + textoError(e));
+        }
+    }
+
+    private void fdBloqueGuardar(final Runnable volverAqui) {
+        texto("Se guarda una copia nueva: tu audio original no se cambia.");
+        final EditText nombre = campoNombre("Nombre del archivo", fdNombreSalida);
+        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
+                "WAV, sin compresión: pesa mucho"}, () -> fdFormato, v -> fdFormato = v);
+        boton("Guardar una copia desvanecida", () -> {
+            if (fdEntrada == 0 && fdSalida == 0) {
+                aviso("Elige cuánto desvanecer al inicio, al final o en los dos.");
+                return;
+            }
+            fdNombreSalida = nombre.getText().toString();
+            fdExportar(volverAqui);
+        });
+    }
+
+    private void fdExportar(final Runnable volverAqui) {
+        detenerVista();
+        final boolean wav = fdFormato == 1;
+        final String nombre = nombreArchivo(fdNombreSalida, "Audio desvanecido")
+                + (wav ? ".wav" : ".m4a");
+        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+        final File pcm = fdPcm;
+        final long entrada = fdDuracion(fdEntrada);
+        final long salida = fdDuracion(fdSalida);
+        final File tmpPcm = cache("desv_salida.pcm");
+        final File tmp = cache(wav ? "desv_salida.wav" : "desv_salida.m4a");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Desvaneciendo el audio",
+                "Estoy guardando una copia de tu audio. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmpPcm.delete();
+                        tmp.delete();
+                        Desvanecer.aArchivo(pcm, tmpPcm, entrada, salida, escalar(p, 0, 50), c);
+                        if (wav) Audio.pcmAWav(tmpPcm, tmp, escalar(p, 50, 95), c);
+                        else Audio.pcmAM4a(tmpPcm, tmp, escalar(p, 50, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                    } finally {
+                        tmpPcm.delete();
+                        tmp.delete();
+                    }
+                },
+                () -> fdResultado(resultado[0], nombre, mime), volverAqui);
+    }
+
+    private void fdResultado(final Uri uri, String nombre, final String mime) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        ultimaMezclaUri = uri;
+        ultimaMezclaNombre = guardado;
+        nuevaPantalla("Audio guardado", this::mostrarMenu);
+        String t = "Tu audio se guardó como una copia nueva en la carpeta Música, dentro de la carpeta "
+                + Audio.CARPETA + ", con el nombre " + guardado + ".";
+        texto(t);
+        guia("Listo. " + t);
+        boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
+        boton("Compartir el audio", () -> compartir(uri, mime));
+        boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void fdInicio() {
+        nuevaPantalla("Desvanecer un audio", this::mostrarMenu);
+        String t = "Vamos a hacer que un audio empiece y termine suavemente: el sonido entra poco a "
+                + "poco y se apaga poco a poco, sin cortes de golpe. Te guiaré en tres pasos: el "
+                + "audio, cuántos segundos, y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::fdPasoAudio);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void fdPasoAudio() {
+        nuevaPantalla("Paso 1: el audio", this::fdInicio);
+        guia("Elige el audio.");
+        fdBloqueAudio(this::fdPasoAudio);
+        if (fdPcm != null) boton("Siguiente: elegir los segundos", this::fdPasoTiempos);
+        boton("Atrás", this::fdInicio);
+    }
+
+    private void fdPasoTiempos() {
+        nuevaPantalla("Paso 2: cuántos segundos", this::fdPasoAudio);
+        guia("Elige cuántos segundos desvanecer al inicio y al final, y escucha cómo queda.");
+        fdBloqueTiempos();
+        boton("Se oye bien, continuar", this::fdPasoGuardar);
+        boton("Atrás", this::fdPasoAudio);
+    }
+
+    private void fdPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar", this::fdPasoTiempos);
+        guia("Último paso. Elige el nombre y el formato, y guarda.");
+        fdBloqueGuardar(this::fdPasoGuardar);
+        boton("Atrás", this::fdPasoTiempos);
+    }
+
+    private void fdManual() {
+        nuevaPantalla("Desvanecer un audio, modo manual", this::mostrarMenu);
+        encabezado("Audio");
+        fdBloqueAudio(this::fdManual);
+        if (fdPcm != null) {
+            encabezado("Desvanecimiento");
+            fdBloqueTiempos();
+            encabezado("Guardar");
+            fdBloqueGuardar(this::fdManual);
+        }
         boton("Volver al menú", this::mostrarMenu);
     }
 }

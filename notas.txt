@@ -1,1 +1,1 @@
-Versión 2.3: describir videos con Gemini, dividirlos en partes, pasarlos a vertical y efectos sin tapar la voz en videos.
+Versión 2.4: desvanecer audios, lista de videos, más opciones al crear un video y exportar efectos.
