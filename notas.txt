@@ -1,1 +1,1 @@
-Versión 2.4: desvanecer audios, lista de videos, más opciones al crear un video y exportar efectos.
+Versión 2.5: quitar silencios largos de un audio, importar efectos desde un ZIP, música de fondo al crear un video y sugerencias de edición con Gemini.

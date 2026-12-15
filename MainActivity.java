@@ -113,6 +113,10 @@ import java.util.function.LongSupplier;
  * Colombia), colocar efectos en las pausas de la voz (sugerencia de Fernando, de Argentina), elegir
  * un fragmento escuchando, y la pantalla de actualizaciones muestra primero la descarga (sugerencia
  * de Zuleika).
+ * Desde la versión 2.5 se pueden quitar los silencios largos de un audio (sugerencia de DJ Cobra, de
+ * Bolivia), importar efectos a Mis efectos desde un ZIP, poner música de fondo al crear un video con
+ * imágenes (sugerencia de Camila, de Argentina) y pedirle a Gemini sugerencias de edición para un
+ * video.
  * El botón Más opciones, arriba a la derecha, trae Salir.
  */
 public class MainActivity extends Activity {
@@ -1408,6 +1412,8 @@ public class MainActivity extends Activity {
         boton("Lista de videos del teléfono", this::menuListaVideos);
         boton("Desvanecer el inicio y el final de un audio", () ->
                 entrar(this::fdInicio, this::fdManual));
+        boton("Quitar los silencios largos de un audio", () ->
+                entrar(this::sqInicio, this::sqManual));
         boton("Agregar efectos de sonido propios a un audio (Mis efectos)", () ->
                 entrar(this::efInicio, this::efManual));
         boton("Crear un efecto de sonido con ElevenLabs", () -> entrar(this::gsInicio, this::gsManual));
@@ -1824,6 +1830,9 @@ public class MainActivity extends Activity {
                         this::mostrarMenu));
         boton("Desvanecerlo al inicio y al final", () ->
                 fdCargar(u, nombre, () -> empezar(this::fdPasoTiempos, this::fdManual),
+                        this::mostrarMenu));
+        boton("Quitarle los silencios largos", () ->
+                sqCargar(u, nombre, () -> empezar(this::sqPasoAjustes, this::sqManual),
                         this::mostrarMenu));
         boton("Unirlo con otros audios", () ->
                 uaAgregar(Collections.singletonList(u),
@@ -2406,7 +2415,103 @@ public class MainActivity extends Activity {
             });
         }
         vdBloqueFragmento(refrescar);
+        if (hay) vdBloqueMusica(refrescar);
         if (hay) vdBloqueVolumen();
+    }
+
+    // ----- Música de fondo al crear el video (versión 2.5, sugerencia de Camila, de Argentina) -----
+
+    private static final int PEDIDO_MUSICA_VIDEO = 24;
+    private static final int[] VD_MUS_VOLUMENES = {5, 10, 15, 20, 25, 30, 40, 50};
+
+    private String vdMusNombre;
+    private File vdMusPcm;
+    private long vdMusMarcos;
+    private int vdMusVol = 3; // posición en VD_MUS_VOLUMENES: 20 por ciento
+    private boolean vdMusDuck = true;
+
+    private Audio.Ajustes vdAjustesMusica() {
+        return MusicaVideo.ajustes(VD_MUS_VOLUMENES[vdMusVol], vdMusDuck);
+    }
+
+    private void vdBloqueMusica(final Runnable refrescar) {
+        encabezado("Música de fondo");
+        final boolean hay = vdMusPcm != null;
+        texto("Si quieres, ponle música de fondo al audio. Se mezcla al crear el video, con la "
+                + "música más bajita que la voz y bajando sola cuando alguien habla. Funciona mejor "
+                + "con una música instrumental. Si el audio ya lleva música, no hace falta.");
+        if (hay) {
+            texto("Música: " + vdMusNombre + ". Dura " + duracion(vdMusMarcos) + ". Si dura menos "
+                    + "que el audio, se repite, y al final se apaga poco a poco.");
+        } else {
+            texto("Todavía no elegiste música: el video llevará solo el audio.");
+        }
+        boton(hay ? "Cambiar la música de fondo" : "Elegir la música de fondo", () ->
+                elegirArchivo(PEDIDO_MUSICA_VIDEO, "audio/*", false, uris -> {
+                    final Uri u = uris.get(0);
+                    final String nombre = nombreDe(u);
+                    final File pcm = cache("video_musica.pcm");
+                    prepararAudio(u, nombre, pcm, marcos -> {
+                        vdMusNombre = nombre;
+                        vdMusPcm = pcm;
+                        vdMusMarcos = marcos;
+                        refrescar.run();
+                    }, refrescar);
+                }));
+        if (!hay) return;
+        ciclo("Volumen de la música", new String[] {"5 por ciento, casi no se nota",
+                "10 por ciento, muy suave", "15 por ciento", "20 por ciento, lo más usado",
+                "25 por ciento", "30 por ciento", "40 por ciento, fuerte",
+                "50 por ciento, muy fuerte"}, () -> vdMusVol, v -> vdMusVol = v);
+        casilla("Que la música baje sola cuando se oye la voz y suba en las pausas", vdMusDuck,
+                m -> vdMusDuck = m);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar 20 segundos con la música", () -> vdEscucharMusica(estado));
+        boton("Detener", () -> {
+            detenerVista();
+            estado.setText("Detenido.");
+        });
+        boton("Quitar la música de fondo", () -> {
+            detenerVista();
+            vdMusPcm = null;
+            vdMusNombre = null;
+            vdMusMarcos = 0;
+            refrescar.run();
+        });
+    }
+
+    private void vdEscucharMusica(final TextView estado) {
+        final File voz = vdAudioPcm;
+        final File mus = vdMusPcm;
+        if (voz == null || mus == null) return;
+        detenerVista();
+        if (tts != null) tts.stop();
+        final int id = pantallaId;
+        final Audio.Ajustes a = vdAjustesMusica();
+        estado.setText("Preparando la vista previa.");
+        new Thread(() -> {
+            short[] datos = null;
+            String error = null;
+            try {
+                datos = Audio.vistaPrevia(voz, mus, a);
+            } catch (Throwable e) {
+                error = textoError(e);
+            }
+            final short[] d = datos;
+            final String falla = error;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                if (falla != null) {
+                    estado.setText(falla);
+                    return;
+                }
+                estado.setText("Escuchando con la música.");
+                reproducir(d, () -> {
+                    if (id == pantallaId) estado.setText("Terminó la vista previa.");
+                });
+            });
+        }).start();
     }
 
     // ----- Volumen del audio del video con imágenes (versión 1.9, sugerencia de Ralbert) -----
@@ -3048,7 +3153,8 @@ public class MainActivity extends Activity {
         int n = vdImagenes.size();
         String t = "Se creará un video de " + textoDuracion(Math.round(vdTotalSeg())) + " con " + n
                 + (n == 1 ? " imagen" : " imágenes")
-                + (vdSinAudio ? ", sin audio" : "") + ". Puede tardar varios minutos si el video es largo.";
+                + (vdSinAudio ? ", sin audio" : (vdMusPcm != null ? ", con música de fondo" : ""))
+                + ". Puede tardar varios minutos si el video es largo.";
         final int modo = vdModo();
         int[] tam = Video.tamano(vdFormato, modo);
         t += " El video medirá " + tam[0] + " por " + tam[1] + " píxeles"
@@ -3110,8 +3216,16 @@ public class MainActivity extends Activity {
     }
 
     private void vdExportar(final Runnable volverAqui) {
+        if (!vdSinAudio && vdMusPcm != null && !vdMusPcm.exists()) {
+            vdMusPcm = null;
+            mostrarError("La música de fondo ya no está disponible. Elígela otra vez.", volverAqui);
+            return;
+        }
         final boolean sinAudio = vdSinAudio;
         final File audio = vdAudioPcm;
+        final File musica = sinAudio ? null : vdMusPcm; // versión 2.5
+        final Audio.Ajustes ajustesMusica = vdAjustesMusica();
+        final File conMusica = cache("video_audio_m.pcm");
         final List<Video.Imagen> imagenes = new ArrayList<>(vdImagenes);
         final double total = vdTotalSeg();
         final double[] dur = vdDuraciones();
@@ -3153,26 +3267,36 @@ public class MainActivity extends Activity {
                             return;
                         }
                         File base = audio;
+                        int ini = 0;
+                        if (musica != null) {
+                            conMusica.delete();
+                            MusicaVideo.mezclarAPcm(audio, musica, ajustesMusica, conMusica,
+                                    escalar(p, 0, 10), c);
+                            base = conMusica;
+                            ini = 10;
+                        }
                         if (volPct != 100) {
                             conVolumen.delete();
                             double g = volPct / 100.0;
-                            Volumen.aArchivo(audio, conVolumen, g, g > 1.0, null, c);
+                            Volumen.aArchivo(base, conVolumen, g, g > 1.0, null, c);
                             base = conVolumen;
                         }
                         File origen = base;
                         if (trans) {
                             conSonido.delete();
                             Audio.agregarTransiciones(base, conSonido,
-                                    momentosDeCambio(dur, total), tipo, vol, escalar(p, 0, 4), c);
+                                    momentosDeCambio(dur, total), tipo, vol,
+                                    escalar(p, ini, ini + 4), c);
                             origen = conSonido;
                         }
-                        Audio.pcmAM4a(origen, m4a, escalar(p, trans ? 4 : 0, 8), c);
+                        Audio.pcmAM4a(origen, m4a, escalar(p, ini + (trans ? 4 : 0), ini + 8), c);
                         Video.crear(this, imagenes, dur, m4a, total, formato, encuadre, flash,
                                 transVis, transVisDur, ligero, filtro, vineta, fin, solo,
-                                escalar(p, 8, 98), c);
+                                escalar(p, ini + 8, 98), c);
                         resultado[0] = Audio.guardar(this, fin, nombre, "video/mp4", true);
                         p.porcentaje(100);
                     } finally {
+                        conMusica.delete();
                         conVolumen.delete();
                         conSonido.delete();
                         m4a.delete();
@@ -3557,7 +3681,8 @@ public class MainActivity extends Activity {
         nuevaPantalla("Paso 1: el audio del video", this::vdInicio);
         String t = "Elige el audio que sonará en el video. Puede ser un archivo tuyo o la última "
                 + "mezcla que hiciste aquí. También puedes marcar la casilla para crear el video "
-                + "sin audio, solo con imágenes.";
+                + "sin audio, solo con imágenes. Una vez elegido el audio, más abajo puedes "
+                + "ponerle música de fondo y cambiar su volumen.";
         texto(t);
         guia(t);
         vdBloqueAudio(this::vdPasoAudio);
@@ -6008,7 +6133,9 @@ public class MainActivity extends Activity {
         "Dividir un video: lo parte en trozos de la duración que elijas.",
         "Video vertical: pasa un video horizontal a vertical.",
         "Desvanecer un audio: el sonido entra poco a poco al inicio y se apaga poco a poco al final.",
-        "Lista de videos: muestra los videos del teléfono, todos o por carpetas."
+        "Lista de videos: muestra los videos del teléfono, todos o por carpetas.",
+        "Quitar silencios: recorta las pausas largas de un audio, deja una pausa corta y escuchas "
+                + "antes de guardar una copia."
     };
 
     /** Palabras que activan cada comando, sin acentos ni mayúsculas. El primero que coincide gana. */
@@ -6085,6 +6212,9 @@ public class MainActivity extends Activity {
 
     private void cvEjecutar(int i) {
         switch (i) {
+            case 43:
+                entrar(this::sqInicio, this::sqManual);
+                break;
             case 41:
                 entrar(this::fdInicio, this::fdManual);
                 break;
@@ -6349,12 +6479,59 @@ public class MainActivity extends Activity {
         boton("Agregar efectos desde mi teléfono", () ->
                 elegirArchivo(PEDIDO_EFECTO_PROPIO, "audio/*", true, uris ->
                         efAgregar(uris, refrescar)));
+        boton("Importar efectos desde un archivo ZIP", () ->
+                elegirArchivo(PEDIDO_IMPORTAR_EFECTOS, "*/*", false, uris ->
+                        efImportarZip(uris.get(0), refrescar)));
         if (nombres.length > 0) {
             boton("Exportar mis efectos", () -> efExportarMis(refrescar));
         }
         for (final String n : nombres) {
             boton("Efecto: " + n, () -> efOpciones(n, refrescar));
         }
+    }
+
+    // ----- Importar efectos desde un ZIP (versión 2.5) -----
+
+    private static final int PEDIDO_IMPORTAR_EFECTOS = 23;
+
+    private void efImportarZip(final Uri zip, final Runnable refrescar) {
+        final String nombreZip = nombreDe(zip);
+        final File copia = cache("efectos_importar.zip");
+        final File temporal = cache("efecto_importado.tmp");
+        final ImportarEfectos.Resultado[] resultado = new ImportarEfectos.Resultado[1];
+        trabajar("Importando efectos",
+                "Estoy leyendo " + nombreZip + " y guardando sus audios en Mis efectos. Mantén la "
+                        + "aplicación abierta.",
+                (p, c) -> resultado[0] = ImportarEfectos.importar(this, zip, efDir(), copia, temporal,
+                        EF_MAX_MARCOS, p, c),
+                () -> {
+                    refrescar.run();
+                    ImportarEfectos.Resultado r = resultado[0];
+                    String m;
+                    if (r.guardados == 0 && r.largos.isEmpty() && r.fallas.isEmpty()) {
+                        m = "No encontré audios en ese ZIP. Debe tener archivos como WAV, MP3 o M4A.";
+                    } else {
+                        m = "Importé " + r.guardados + (r.guardados == 1 ? " efecto." : " efectos.");
+                    }
+                    if (!r.largos.isEmpty()) {
+                        m += " No importé por durar más de 60 segundos o pesar demasiado: "
+                                + String.join(", ", r.largos) + ".";
+                    }
+                    if (!r.fallas.isEmpty()) {
+                        m += " No pude leer: " + String.join(", ", r.fallas) + ".";
+                    }
+                    if (r.omitidos > 0) {
+                        m += " Dejé " + r.omitidos + (r.omitidos == 1 ? " archivo" : " archivos")
+                                + " que no eran de audio.";
+                    }
+                    if (r.truncado) {
+                        m += " El ZIP tenía demasiados audios o pesaba demasiado, así que importé "
+                                + "solo los primeros.";
+                    }
+                    aviso(m);
+                    guia(m);
+                },
+                refrescar);
     }
 
     // ----- Exportar efectos (versión 2.4) -----
@@ -6414,7 +6591,8 @@ public class MainActivity extends Activity {
         nuevaPantalla("Efectos exportados", regreso);
         String t = "Exporté " + cuantos + (cuantos == 1 ? " efecto" : " efectos") + " en el archivo "
                 + guardado + ". Está en la carpeta Descargas, dentro de la carpeta " + Audio.CARPETA
-                + ". Cada efecto va en WAV, con su mismo nombre.";
+                + ". Cada efecto va en WAV, con su mismo nombre. Para volver a ponerlos en Mis efectos, "
+                + "usa Importar efectos desde un archivo ZIP.";
         texto(t);
         guia("Listo. " + t);
         boton("Compartir el archivo", () -> compartir(uri, "application/zip"));
@@ -9912,6 +10090,12 @@ public class MainActivity extends Activity {
      */
     private int cvBuscar(String n) {
         boolean video = n.contains("video");
+        if (!video && n.contains("silencio")
+                && (n.contains("quit") || n.contains("elimin") || n.contains("recort")
+                || n.contains("cortar") || n.contains("saltar") || n.contains("sin silencio")
+                || n.contains("silencios largos"))) {
+            return 43;
+        }
         if (n.contains("desvanec") || n.contains("fundido")) return 41;
         if (n.contains("lista de video") || n.contains("lista de los video")
                 || n.contains("mis videos")) {
@@ -11531,6 +11715,11 @@ public class MainActivity extends Activity {
         });
         boton("Hacer la pregunta hablando, con el micrófono", () ->
                 dictar("Di tu pregunta sobre el video", DS_VOZ[idioma], this::dxPreguntar));
+        encabezado("Sugerencias de edición");
+        texto("Gemini puede proponerte mejoras para este video, usando solo las herramientas que "
+                + "ya tiene esta aplicación. Son ideas: tú decides si las aplicas.");
+        boton("Pedirle a Gemini sugerencias de edición", () ->
+                conClave(this::dxSugerir, () -> dxResultado(false)));
         boton("Reproducir el video", () -> abrirArchivo(dxUri, "video/*"));
         boton("Describir otro video", () -> {
             dxElegir(null, null, null);
@@ -11540,6 +11729,103 @@ public class MainActivity extends Activity {
         guia(dxPreguntas.isEmpty() ? "Listo, la descripción está en pantalla."
                 : "Listo, la respuesta está en pantalla.");
         if (enfocarNuevo) enfocarVista(aEnfocar);
+    }
+
+    // ----- Sugerencias de edición con Gemini (versión 2.5) -----
+
+    /**
+     * Lo que Gemini puede sugerir. La herramienta número i es la opción i + 1 de OPCIONES_VIDEO y
+     * la que abre hacerConVideo, así que el orden debe ser el mismo.
+     */
+    private static final String[] DX_HERRAMIENTAS = {
+        "Cambiar la velocidad del video, más rápido o más lento.",
+        "Subir el volumen del sonido del video, con un limitador para que no se distorsione.",
+        "Cambiar el tono del sonido del video, más agudo o más grave.",
+        "Agregar efectos de sonido propios en momentos exactos del video, o en las pausas de la voz.",
+        "Agregar un audio al video, por ejemplo música de fondo mezclada con su sonido, o cambiar "
+                + "su audio.",
+        "Poner texto sobre el video, en los tramos que se marquen escuchando.",
+        "Subtítulos automáticos: escribir en el video lo que se dice en él.",
+        "Recortar el video: conservar un tramo o quitar uno.",
+        "Poner una foto de la galería en un tramo del video, conservando el sonido.",
+        "Dividir el video en partes de la duración que se elija, por ejemplo de 90 segundos para "
+                + "estados de WhatsApp.",
+        "Pasar un video horizontal a vertical.",
+        "Convertir el video en solo audio."
+    };
+
+    private void dxSugerir() {
+        final String clave = claveGemini();
+        final int idioma = prefs.getInt("desc_idioma", 0);
+        final JSONArray contenidos = dxContenidos;
+        final String[] r = new String[1];
+        trabajar("Pidiendo sugerencias de edición",
+                "Gemini está pensando qué mejoras te propone para este video, con las herramientas "
+                        + "de la aplicación. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    r[0] = Gemini.sugerirEdicion(clave, Gemini.orden(clave, false), contenidos,
+                            DX_HERRAMIENTAS, idioma, c);
+                    p.porcentaje(100);
+                },
+                () -> dxSugerencias(r[0]), () -> dxResultado(false));
+    }
+
+    private void dxSugerencias(String respuesta) {
+        final List<Integer> herramientas = new ArrayList<>();
+        final List<String> motivos = new ArrayList<>();
+        boolean leido = false;
+        try {
+            int a = respuesta.indexOf('{');
+            int b = respuesta.lastIndexOf('}');
+            JSONObject j = new JSONObject(respuesta.substring(a, b + 1));
+            JSONArray lista = j.optJSONArray("sugerencias");
+            if (lista != null) {
+                for (int i = 0; i < lista.length() && herramientas.size() < 4; i++) {
+                    JSONObject o = lista.optJSONObject(i);
+                    if (o == null) continue;
+                    int h = o.optInt("herramienta", -1);
+                    if (h < 0 || h >= DX_HERRAMIENTAS.length || herramientas.contains(h)) continue;
+                    herramientas.add(h);
+                    motivos.add(o.optString("motivo", "").trim());
+                }
+            }
+            leido = true;
+        } catch (Exception e) {
+            herramientas.clear();
+            motivos.clear();
+        }
+        nuevaPantalla("Sugerencias para el video", () -> dxResultado(false));
+        texto("Video: " + dxNombre + ".");
+        if (!leido) {
+            String t = "No pude entender la respuesta de Gemini. Inténtalo de nuevo.";
+            texto(t);
+            guia(t);
+            boton("Pedir las sugerencias otra vez", () ->
+                    conClave(this::dxSugerir, () -> dxResultado(false)));
+        } else if (herramientas.isEmpty()) {
+            String t = "Gemini no encontró mejoras que proponer para este video con las "
+                    + "herramientas de la aplicación.";
+            texto(t);
+            guia(t);
+        } else {
+            int n = herramientas.size();
+            String t = "Gemini propone " + n + (n == 1 ? " mejora" : " mejoras") + ". Son ideas y "
+                    + "puede equivocarse: tú decides. Debajo de cada una hay un botón que abre la "
+                    + "herramienta con este video.";
+            texto(t);
+            guia(t);
+            for (int i = 0; i < n; i++) {
+                final int cual = herramientas.get(i) + 1;
+                String motivo = motivos.get(i);
+                if (!motivo.isEmpty() && !motivo.endsWith(".")) motivo += ".";
+                texto((i + 1) + ". " + OPCIONES_VIDEO[cual]
+                        + (motivo.isEmpty() ? "." : ": " + motivo));
+                boton("Abrir: " + OPCIONES_VIDEO[cual], () ->
+                        hacerConVideo(cual, dxUri, dxNombre, dxInfo));
+            }
+        }
+        boton("Volver a la descripción", () -> dxResultado(false));
+        boton("Volver al menú", this::mostrarMenu);
     }
 
     // =====================================================================
@@ -14560,6 +14846,305 @@ public class MainActivity extends Activity {
             fdBloqueTiempos();
             encabezado("Guardar");
             fdBloqueGuardar(this::fdManual);
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // QUITAR LOS SILENCIOS LARGOS DE UN AUDIO (versión 2.5, sugerencia de DJ Cobra, de Bolivia)
+    // =====================================================================
+
+    private static final int PEDIDO_SILENCIOS = 22;
+    private static final double[] SQ_MINIMOS = {0.5, 1, 1.5, 2, 3, 5};
+    private static final String[] SQ_MINIMOS_TXT = {"medio segundo", "1 segundo",
+        "1 segundo y medio", "2 segundos", "3 segundos", "5 segundos"};
+    private static final double[] SQ_DEJAR = {0.2, 0.3, 0.5, 0.8};
+    private static final String[] SQ_DEJAR_TXT = {"2 décimas de segundo, seguido",
+        "3 décimas de segundo, natural", "medio segundo, pausado",
+        "8 décimas de segundo, muy pausado"};
+    private static final String[] SQ_SENS_TXT = {"suave, solo silencios casi totales", "normal",
+        "fuerte, también quita ruido de fondo bajo"};
+
+    private String sqNombre;
+    private File sqPcm;
+    private long sqMarcos;
+    private float[] sqNivel;
+    private int sqMinimo = 1; // posición en SQ_MINIMOS: 1 segundo
+    private int sqDejar = 1; // posición en SQ_DEJAR: 3 décimas de segundo
+    private int sqSens = 1; // 0 suave, 1 normal, 2 fuerte
+    private List<long[]> sqCortes = new ArrayList<>();
+    private int sqSiguiente = 0; // el próximo corte que se escucha
+    private int sqUltimo = 0; // el último corte que se escuchó
+    private int sqFormato = 0;
+    private String sqNombreSalida = "Audio sin silencios";
+
+    /** Lee el audio y mide su volumen para encontrar los silencios; al terminar sigue con alTerminar. */
+    private void sqCargar(final Uri u, final String nombre, final Runnable alTerminar,
+            final Runnable atras) {
+        final File pcm = cache("silencios.pcm");
+        prepararAudio(u, nombre, pcm, marcos -> {
+            final float[][] niveles = new float[1][];
+            trabajar("Buscando los silencios",
+                    "Estoy midiendo el volumen de " + nombre + " para encontrar los silencios. "
+                            + "Mantén la aplicación abierta.",
+                    (p, c) -> niveles[0] = Silencios.niveles(pcm, p, c),
+                    () -> {
+                        sqNombre = nombre;
+                        sqPcm = pcm;
+                        sqMarcos = marcos;
+                        sqNivel = niveles[0];
+                        String base = sinExtension(nombre);
+                        sqNombreSalida = base.isEmpty() ? "Audio sin silencios"
+                                : base + " sin silencios";
+                        sqRecalcular();
+                        alTerminar.run();
+                    }, atras);
+        }, atras);
+    }
+
+    private void sqRecalcular() {
+        sqCortes = sqNivel == null ? new ArrayList<long[]>()
+                : Silencios.cortes(sqNivel, sqMarcos, sqSens, SQ_MINIMOS[sqMinimo], SQ_DEJAR[sqDejar]);
+        sqSiguiente = 0;
+        sqUltimo = 0;
+    }
+
+    /** Una duración corta dicha con palabras: 2,5 segundos, 3 segundos, 1 minuto y 5 segundos. */
+    private static String sqSegundos(long marcos) {
+        double s = marcos / (double) Audio.HZ;
+        double r = Math.round(s * 10) / 10.0;
+        if (s >= 60 || r == Math.rint(r)) return textoDuracion(Math.round(r));
+        return String.format(Locale.US, "%.1f", r).replace('.', ',') + " segundos";
+    }
+
+    private String sqResumen() {
+        if (sqPcm == null) return "";
+        int n = sqCortes.size();
+        if (n == 0) {
+            return "Con estos ajustes no encontré silencios que recortar. Prueba con un silencio "
+                    + "mínimo más corto o con una sensibilidad más fuerte.";
+        }
+        long quitado = Silencios.quitados(sqCortes);
+        return "Encontré " + n + (n == 1 ? " silencio" : " silencios") + " que se pueden recortar. "
+                + "El audio pasaría de durar " + textoDuracion(sqMarcos / Audio.HZ) + " a durar "
+                + textoDuracion((sqMarcos - quitado) / Audio.HZ) + ": se quitan "
+                + sqSegundos(quitado) + ".";
+    }
+
+    private void sqBloqueAudio(final Runnable refrescar) {
+        boolean hay = sqPcm != null;
+        texto(hay ? "Audio: " + sqNombre + ". Dura " + duracion(sqMarcos) + "."
+                : "Todavía no elegiste el audio.");
+        boton(hay ? "Cambiar el audio" : "Elegir el audio", () ->
+                elegirArchivo(PEDIDO_SILENCIOS, "audio/*", false, uris ->
+                        sqCargar(uris.get(0), nombreDe(uris.get(0)), refrescar, refrescar)));
+    }
+
+    private void sqBloqueAjustes() {
+        texto("Se recortan los silencios que duran más que el mínimo, y en cada uno se deja una "
+                + "pausa corta para que el audio no suene atropellado. Solo se recorta lo que dura "
+                + "más que la pausa que se deja.");
+        final TextView resumen = texto(sqResumen());
+        resumen.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ciclo("Silencio mínimo para recortar", SQ_MINIMOS_TXT, () -> sqMinimo, v -> {
+            sqMinimo = v;
+            sqRecalcular();
+            resumen.setText(sqResumen());
+        });
+        ciclo("Pausa que se deja", SQ_DEJAR_TXT, () -> sqDejar, v -> {
+            sqDejar = v;
+            sqRecalcular();
+            resumen.setText(sqResumen());
+        });
+        ciclo("Sensibilidad al silencio", SQ_SENS_TXT, () -> sqSens, v -> {
+            sqSens = v;
+            sqRecalcular();
+            resumen.setText(sqResumen());
+        });
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar un corte", () -> sqOirCorte(estado));
+        boton("Escuchar ese mismo tramo sin recortar", () -> sqOirOriginal(estado));
+        boton("Escuchar el principio del audio ya recortado", () -> sqOirPrincipio(estado));
+        boton("Detener", () -> {
+            detenerVista();
+            estado.setText("Detenido.");
+        });
+    }
+
+    /** Escucha cómo queda el siguiente corte: 3 segundos antes y 5 después del punto donde se junta. */
+    private void sqOirCorte(final TextView estado) {
+        if (sqCortes.isEmpty()) {
+            estado.setText("Con estos ajustes no hay cortes que escuchar.");
+            return;
+        }
+        try {
+            if (tts != null) tts.stop();
+            final int id = pantallaId;
+            int n = sqCortes.size();
+            int i = sqSiguiente % n;
+            sqSiguiente = i + 1;
+            sqUltimo = i;
+            long[] c = sqCortes.get(i);
+            long desde = Math.max(0, Silencios.posicionResultado(sqCortes, i) - 3L * Audio.HZ);
+            short[] datos = Silencios.vista(sqPcm, sqCortes, desde, 8);
+            estado.setText("Corte " + (i + 1) + " de " + n + ": se quitan " + sqSegundos(c[1] - c[0])
+                    + " de silencio. Escuchando cómo queda.");
+            reproducir(datos, () -> {
+                if (id == pantallaId) estado.setText("Terminó la vista previa.");
+            });
+        } catch (Throwable e) {
+            estado.setText("No pude reproducir el audio. " + textoError(e));
+        }
+    }
+
+    /** Escucha el mismo tramo del último corte, pero sin recortar, para comparar. */
+    private void sqOirOriginal(final TextView estado) {
+        if (sqCortes.isEmpty()) {
+            estado.setText("Con estos ajustes no hay cortes que escuchar.");
+            return;
+        }
+        try {
+            if (tts != null) tts.stop();
+            final int id = pantallaId;
+            int i = Math.min(sqUltimo, sqCortes.size() - 1);
+            long[] c = sqCortes.get(i);
+            long desde = Math.max(0, c[0] - 3L * Audio.HZ);
+            int segundos = (int) Math.min(30, 8 + (c[1] - c[0]) / Audio.HZ + 1);
+            short[] datos = Audio.tramo(sqPcm, desde, segundos);
+            estado.setText("Escuchando el corte " + (i + 1) + " sin recortar.");
+            reproducir(datos, () -> {
+                if (id == pantallaId) estado.setText("Terminó la vista previa.");
+            });
+        } catch (Throwable e) {
+            estado.setText("No pude reproducir el audio. " + textoError(e));
+        }
+    }
+
+    private void sqOirPrincipio(final TextView estado) {
+        try {
+            if (tts != null) tts.stop();
+            final int id = pantallaId;
+            short[] datos = Silencios.vista(sqPcm, sqCortes, 0, 20);
+            estado.setText("Escuchando el principio del audio ya recortado.");
+            reproducir(datos, () -> {
+                if (id == pantallaId) estado.setText("Terminó la vista previa.");
+            });
+        } catch (Throwable e) {
+            estado.setText("No pude reproducir el audio. " + textoError(e));
+        }
+    }
+
+    private void sqBloqueGuardar(final Runnable volverAqui) {
+        texto("Se guarda una copia nueva: tu audio original no se cambia.");
+        final EditText nombre = campoNombre("Nombre del archivo", sqNombreSalida);
+        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
+                "WAV, sin compresión: pesa mucho"}, () -> sqFormato, v -> sqFormato = v);
+        boton("Guardar una copia sin los silencios largos", () -> {
+            if (sqCortes.isEmpty()) {
+                aviso("Con estos ajustes no hay silencios que quitar. Cambia los ajustes.");
+                return;
+            }
+            sqNombreSalida = nombre.getText().toString();
+            sqExportar(volverAqui);
+        });
+    }
+
+    private void sqExportar(final Runnable volverAqui) {
+        detenerVista();
+        final boolean wav = sqFormato == 1;
+        final String nombre = nombreArchivo(sqNombreSalida, "Audio sin silencios")
+                + (wav ? ".wav" : ".m4a");
+        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+        final File pcm = sqPcm;
+        final List<long[]> cortes = new ArrayList<>(sqCortes);
+        final long antes = sqMarcos;
+        final long despues = Silencios.marcosResultado(sqMarcos, cortes);
+        final File tmpPcm = cache("silencios_salida.pcm");
+        final File tmp = cache(wav ? "silencios_salida.wav" : "silencios_salida.m4a");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Quitando los silencios",
+                "Estoy guardando una copia de tu audio sin los silencios largos. Mantén la "
+                        + "aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmpPcm.delete();
+                        tmp.delete();
+                        Silencios.aArchivo(pcm, tmpPcm, cortes, escalar(p, 0, 50), c);
+                        if (wav) Audio.pcmAWav(tmpPcm, tmp, escalar(p, 50, 95), c);
+                        else Audio.pcmAM4a(tmpPcm, tmp, escalar(p, 50, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                    } finally {
+                        tmpPcm.delete();
+                        tmp.delete();
+                    }
+                },
+                () -> sqResultado(resultado[0], nombre, mime, antes, despues), volverAqui);
+    }
+
+    private void sqResultado(final Uri uri, String nombre, final String mime, long antes,
+            long despues) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        ultimaMezclaUri = uri;
+        ultimaMezclaNombre = guardado;
+        nuevaPantalla("Audio guardado", this::mostrarMenu);
+        String t = "Tu audio sin los silencios largos se guardó como una copia nueva en la carpeta "
+                + "Música, dentro de la carpeta " + Audio.CARPETA + ", con el nombre " + guardado
+                + ". Pasó de durar " + textoDuracion(antes / Audio.HZ) + " a durar "
+                + textoDuracion(despues / Audio.HZ) + ".";
+        texto(t);
+        guia("Listo. " + t);
+        boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
+        boton("Compartir el audio", () -> compartir(uri, mime));
+        boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
+        boton("Volver a los ajustes de silencios", () -> empezar(this::sqPasoAjustes, this::sqManual));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void sqInicio() {
+        nuevaPantalla("Quitar los silencios largos de un audio", this::mostrarMenu);
+        String t = "Vamos a quitar los silencios largos de un audio, como al editar un tutorial: se "
+                + "recortan las pausas que duran demasiado y se deja una pausa corta y natural. "
+                + "Te guiaré en tres pasos: el audio, qué silencios quitar escuchando cómo queda, y "
+                + "guardar una copia. Tu audio original no se cambia.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::sqPasoAudio);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void sqPasoAudio() {
+        nuevaPantalla("Paso 1: el audio", this::sqInicio);
+        guia("Elige el audio.");
+        sqBloqueAudio(this::sqPasoAudio);
+        if (sqPcm != null) boton("Siguiente: elegir qué silencios quitar", this::sqPasoAjustes);
+        boton("Atrás", this::sqInicio);
+    }
+
+    private void sqPasoAjustes() {
+        nuevaPantalla("Paso 2: qué silencios quitar", this::sqPasoAudio);
+        guia("Elige cuánto debe durar un silencio para recortarlo, y escucha cómo queda.");
+        sqBloqueAjustes();
+        boton("Se oye bien, continuar", this::sqPasoGuardar);
+        boton("Atrás", this::sqPasoAudio);
+    }
+
+    private void sqPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar", this::sqPasoAjustes);
+        guia("Último paso. Elige el nombre y el formato, y guarda.");
+        sqBloqueGuardar(this::sqPasoGuardar);
+        boton("Atrás", this::sqPasoAjustes);
+    }
+
+    private void sqManual() {
+        nuevaPantalla("Quitar silencios, modo manual", this::mostrarMenu);
+        encabezado("Audio");
+        sqBloqueAudio(this::sqManual);
+        if (sqPcm != null) {
+            encabezado("Qué silencios quitar");
+            sqBloqueAjustes();
+            encabezado("Guardar");
+            sqBloqueGuardar(this::sqManual);
         }
         boton("Volver al menú", this::mostrarMenu);
     }

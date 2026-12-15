@@ -559,6 +559,37 @@ final class Gemini {
         return r;
     }
 
+    /**
+     * Propone mejoras para el video de la conversación, usando solo las herramientas de la lista
+     * (versión 2.5). Devuelve el texto de Gemini, que debe ser un objeto JSON con las sugerencias
+     * (el número de cada herramienta y el motivo). Gemini no ejecuta nada: la aplicación comprueba
+     * que los números existan antes de ofrecerlos. La conversación no cambia, para que la lista de
+     * sugerencias no se mezcle con la descripción ni con las preguntas.
+     */
+    static String sugerirEdicion(String clave, String[] modelos, JSONArray contenidos,
+            String[] herramientas, int idioma, Audio.Cancelado can) throws Exception {
+        StringBuilder lista = new StringBuilder();
+        for (int i = 0; i < herramientas.length; i++) {
+            lista.append(i).append(": ").append(herramientas[i]).append('\n');
+        }
+        String p = "Ahora actúa como asesor de edición de una aplicación para editar audio y video "
+                + "pensada para personas ciegas. Con el video de esta conversación, propón entre 1 "
+                + "y 4 mejoras reales, basadas en lo que se ve y se oye en ese video (por ejemplo: "
+                + "sonido bajo o con ruido, un video horizontal que conviene en vertical, un video "
+                + "largo que conviene partir, tramos que sobran, o que falta texto o subtítulos). "
+                + "Solo puedes proponer herramientas de esta lista, cada una con su número:\n"
+                + lista + "\nNo propongas nada que la lista no permita, y no inventes problemas que "
+                + "no se vean ni se oigan: si el video no necesita cambios, deja la lista vacía. "
+                + "Responde solo con un objeto JSON, sin texto alrededor, con esta forma: "
+                + "{\"sugerencias\":[{\"herramienta\":número,\"motivo\":\"una frase corta en "
+                + lenguaDe(idioma) + " que diga por qué ayuda a este video\"}]}, de la más útil a "
+                + "la menos útil. No identifiques a nadie por su rostro.";
+        JSONObject turnoPedido = turno("user", new JSONArray().put(texto(p)));
+        JSONArray copia = new JSONArray(contenidos.toString());
+        copia.put(turnoPedido);
+        return generarContenidos(clave, modelos, copia, 300, can);
+    }
+
     // ---------- Conversar sobre una imagen ----------
 
     /**
