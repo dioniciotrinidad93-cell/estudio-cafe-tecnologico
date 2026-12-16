@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -25,7 +26,8 @@
     <application
         android:allowBackup="false"
         android:label="Estudio Café Tecnológico"
-        android:theme="@android:style/Theme.Material.Light">
+        android:theme="@android:style/Theme.Material.Light"
+        tools:replace="android:allowBackup,android:label">
 
         <activity
             android:name=".MainActivity"
@@ -53,7 +55,27 @@
                 <data android:mimeType="image/*" />
                 <data android:mimeType="application/ogg" />
             </intent-filter>
+            <!-- Compartir o abrir un ZIP de efectos desde Archivos (versión 2.6). -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+            </intent-filter>
         </activity>
+
+        <!-- Reproductor de audio y video dentro de la aplicación (versión 2.6). -->
+        <activity
+            android:name=".PantallaReproductor"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|density|fontScale|locale|layoutDirection" />
 
         <!-- Mantiene viva la grabación del micrófono cuando sales de la aplicación. -->
         <service

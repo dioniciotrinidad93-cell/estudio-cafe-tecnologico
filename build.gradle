@@ -10,8 +10,8 @@ android {
         applicationId 'com.cafetecnologico.estudio'
         minSdk 29
         targetSdk 34
-        versionCode 25
-        versionName '2.5.0'
+        versionCode 26
+        versionName '2.6.0'
 
         // Solo los procesadores de los teléfonos: así la aplicación pesa menos.
         ndk {
@@ -61,4 +61,10 @@ android {
 dependencies {
     // Separar a la persona del fondo, dentro del teléfono (versión 2.2).
     implementation 'com.google.mlkit:segmentation-selfie:16.0.0-beta6'
+
+    // Guardar en MP3 con LAME (versión 2.6). Se excluyen sus librerías antiguas de soporte,
+    // que no usa y que chocan con las de ML Kit.
+    implementation('com.github.naman14:TAndroidLame:1.1') {
+        exclude group: 'com.android.support'
+    }
 }

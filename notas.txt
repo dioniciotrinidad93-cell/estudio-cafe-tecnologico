@@ -1,1 +1,1 @@
-Versión 2.5: quitar silencios largos de un audio, importar efectos desde un ZIP, música de fondo al crear un video y sugerencias de edición con Gemini.
+Versión 2.6: reproductor de audio y video, convertir audios y guardar en MP3, reducir el ruido de fondo e importar efectos compartiendo un ZIP.

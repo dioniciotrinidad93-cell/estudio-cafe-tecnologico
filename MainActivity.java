@@ -1153,6 +1153,9 @@ public class MainActivity extends Activity {
                 || pedido == PEDIDO_AMPLIFICAR
                 || pedido == PEDIDO_TONO
                 || pedido == PEDIDO_DESVANECER
+                || pedido == PEDIDO_RUIDO
+                || pedido == PEDIDO_CONVERTIR
+                || pedido == PEDIDO_REPRODUCIR
                 || (pedido >= PEDIDO_RECORTE && pedido <= PEDIDO_VELOCIDAD))) {
             aviso("La aplicación se reinició mientras elegías el archivo. Vuelve a elegirlo, por favor.");
             return;
@@ -1408,6 +1411,10 @@ public class MainActivity extends Activity {
         boton("Subir el volumen de un video", () -> entrar(this::voInicio, this::voManual));
         boton("Cambiar el tono del sonido de un video", () -> entrar(this::tvInicio, this::tvManual));
         boton("Agregar efectos de sonido a un video", () -> entrar(this::evInicio, this::evManual));
+        boton("Reproducir un audio o un video", this::menuReproducir);
+        boton("Convertir un audio a otro formato (MP3, M4A, WAV u OGG)", () ->
+                entrar(this::cfInicio, this::cfManual));
+        boton("Reducir el ruido de fondo de un audio", () -> entrar(this::rrInicio, this::rrManual));
         boton("Lista de audios del teléfono", this::menuListaAudios);
         boton("Lista de videos del teléfono", this::menuListaVideos);
         boton("Desvanecer el inicio y el final de un audio", () ->
@@ -1626,7 +1633,8 @@ public class MainActivity extends Activity {
         String accion = in.getAction();
         boolean uno = Intent.ACTION_SEND.equals(accion);
         boolean varios = Intent.ACTION_SEND_MULTIPLE.equals(accion);
-        if (!uno && !varios) return;
+        boolean abrir = Intent.ACTION_VIEW.equals(accion) && in.getData() != null;
+        if (!uno && !varios && !abrir) return;
         // Se marca como atendido, para no repetirlo si la pantalla se gira o la aplicación se recrea.
         setIntent(new Intent(Intent.ACTION_MAIN));
         if (grGrabando() || grEmpezando) {
@@ -1638,6 +1646,7 @@ public class MainActivity extends Activity {
             return;
         }
         final List<Uri> uris = new ArrayList<>();
+        if (abrir) uris.add(in.getData());
         try {
             if (uno) {
                 Uri u = in.getParcelableExtra(Intent.EXTRA_STREAM);
@@ -1674,6 +1683,11 @@ public class MainActivity extends Activity {
             if (real != null && !real.isEmpty()) tipo = real;
         } catch (Exception ignorada) {
             // se usa el tipo del intento
+        }
+        if ((tipo != null && tipo.contains("zip"))
+                || nombre.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            zipCompartido(u, nombre);
+            return;
         }
         if (tipo != null && tipo.startsWith("image/")) {
             imagenesCompartidas(uris);
@@ -1834,6 +1848,12 @@ public class MainActivity extends Activity {
         boton("Quitarle los silencios largos", () ->
                 sqCargar(u, nombre, () -> empezar(this::sqPasoAjustes, this::sqManual),
                         this::mostrarMenu));
+        boton("Reducirle el ruido de fondo", () ->
+                rrCargar(u, nombre, () -> empezar(this::rrPasoAjustes, this::rrManual),
+                        this::mostrarMenu));
+        boton("Convertirlo a otro formato", () ->
+                cfCargar(u, nombre, this::cfManual, this::mostrarMenu));
+        boton("Escucharlo", () -> abrirReproductor(u));
         boton("Unirlo con otros audios", () ->
                 uaAgregar(Collections.singletonList(u),
                         () -> empezar(this::uaPasoAudios, this::uaManual)));
@@ -1866,7 +1886,18 @@ public class MainActivity extends Activity {
 
     // ---------- Compartir y abrir lo exportado ----------
 
+    /** Los audios y videos se reproducen dentro de la aplicación (versión 2.6). */
     private void abrirArchivo(Uri u, String mime) {
+        if (mime != null && (mime.startsWith("audio/") || mime.startsWith("video/"))) {
+            detenerVista();
+            if (tts != null) tts.stop();
+            Intent r = new Intent(this, PantallaReproductor.class);
+            r.setDataAndType(u, mime);
+            r.putExtra(PantallaReproductor.NOMBRE, nombreDe(u));
+            r.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(r);
+            return;
+        }
         Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(u, mime);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -2121,8 +2152,7 @@ public class MainActivity extends Activity {
         texto("La mezcla final durará " + textoDuracion(Audio.totalMezcla(mzVozPcm, ajustesMezcla())
                 / Audio.HZ) + ".");
         final EditText nombre = campoNombre("Nombre del archivo", mzNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> mzFormato, v -> mzFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> mzFormato, v -> mzFormato = v);
         boton("Exportar la mezcla", () -> {
             mzNombreSalida = nombre.getText().toString();
             mzExportar(volverAqui);
@@ -2131,9 +2161,11 @@ public class MainActivity extends Activity {
 
     private void mzExportar(final Runnable volverAqui) {
         final Audio.Ajustes a = ajustesMezcla();
-        final boolean wav = mzFormato == 1;
-        final String nombre = nombreArchivo(mzNombreSalida, "Mezcla de audio") + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+        final boolean mp3 = mzFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = mzFormato == 1 || mp3;
+        final String nombre = nombreArchivo(mzNombreSalida, "Mezcla de audio") + Mp3.extension(mzFormato);
+        final String mime = Mp3.mime(mzFormato);
         final File tmp = cache(wav ? "mezcla_salida.wav" : "mezcla_salida.m4a");
         final File voz = mzVozPcm;
         final File mus = mzMusPcm;
@@ -2145,7 +2177,7 @@ public class MainActivity extends Activity {
                     try {
                         tmp.delete();
                         Audio.exportarMezcla(voz, mus, a, wav, tmp, p, c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                     } finally {
                         tmp.delete();
                     }
@@ -4322,8 +4354,7 @@ public class MainActivity extends Activity {
         texto("El audio final durará un poco más que el original si el efecto deja una cola, como el "
                 + "eco o la cueva.");
         final EditText nombre = campoNombre("Nombre del archivo", vzNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> vzFormato, v -> vzFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> vzFormato, v -> vzFormato = v);
         boton("Guardar el audio con el efecto", () -> {
             vzNombreSalida = nombre.getText().toString();
             vzExportar(volverAqui);
@@ -4331,10 +4362,12 @@ public class MainActivity extends Activity {
     }
 
     private void vzExportar(final Runnable volverAqui) {
-        final boolean wav = vzFormato == 1;
+        final boolean mp3 = vzFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = vzFormato == 1 || mp3;
         final String nombre = nombreArchivo(vzNombreSalida, "Audio con efecto de voz")
-                + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+                + Mp3.extension(vzFormato);
+        final String mime = Mp3.mime(vzFormato);
         final File tmp = cache(wav ? "voz_salida.wav" : "voz_salida.m4a");
         final File pcm = vzPcm;
         final int efecto = vzEfecto;
@@ -4347,7 +4380,7 @@ public class MainActivity extends Activity {
                     try {
                         tmp.delete();
                         Audio.exportarEfecto(pcm, efecto, intensidad, wav, tmp, p, c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                     } finally {
                         tmp.delete();
                     }
@@ -4822,8 +4855,7 @@ public class MainActivity extends Activity {
 
     private void grBloqueGuardar(final Runnable volverAqui) {
         final EditText nombre = campoNombre("Nombre del archivo", grNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> grFormato, v -> grFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> grFormato, v -> grFormato = v);
         boton("Guardar la grabación", () -> {
             grNombreSalida = nombre.getText().toString();
             grGuardar(volverAqui);
@@ -4831,9 +4863,11 @@ public class MainActivity extends Activity {
     }
 
     private void grGuardar(final Runnable volverAqui) {
-        final boolean wav = grFormato == 1;
-        final String nombre = nombreArchivo(grNombreSalida, "Grabación") + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+        final boolean mp3 = grFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = grFormato == 1 || mp3;
+        final String nombre = nombreArchivo(grNombreSalida, "Grabación") + Mp3.extension(grFormato);
+        final String mime = Mp3.mime(grFormato);
         final File tmp = cache(wav ? "grab_salida.wav" : "grab_salida.m4a");
         final File pcm = grArchivo();
         final Uri[] resultado = new Uri[1];
@@ -4844,7 +4878,7 @@ public class MainActivity extends Activity {
                         tmp.delete();
                         if (wav) Audio.pcmAWav(pcm, tmp, p, c);
                         else Audio.pcmAM4a(pcm, tmp, p, c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                     } finally {
                         tmp.delete();
                     }
@@ -5020,8 +5054,7 @@ public class MainActivity extends Activity {
                 + "que es lo normal, y eliges M4A, se copia tal cual: es muy rápido y no pierde "
                 + "calidad. Con otros audios se lee y se vuelve a codificar.");
         final EditText nombre = campoNombre("Nombre del archivo", eaNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> eaFormato, v -> eaFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> eaFormato, v -> eaFormato = v);
         boton("Convertir el video en audio", () -> {
             eaNombreSalida = nombre.getText().toString();
             eaExportar(volverAqui);
@@ -5030,10 +5063,12 @@ public class MainActivity extends Activity {
 
     private void eaExportar(final Runnable volverAqui) {
         final Uri video = eaVideoUri;
-        final boolean wav = eaFormato == 1;
+        final boolean mp3 = eaFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = eaFormato == 1 || mp3;
         final String nombre = nombreArchivo(eaNombreSalida, "Audio del video")
-                + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+                + Mp3.extension(eaFormato);
+        final String mime = Mp3.mime(eaFormato);
         final File tmp = cache(wav ? "ea_salida.wav" : "ea_salida.m4a");
         final File pcm = cache("ea_audio.pcm");
         final Uri[] resultado = new Uri[1];
@@ -5044,7 +5079,7 @@ public class MainActivity extends Activity {
                     try {
                         tmp.delete();
                         directo[0] = Audio.extraerAudio(this, video, wav, pcm, tmp, p, c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                         p.porcentaje(100);
                     } finally {
                         tmp.delete();
@@ -6083,6 +6118,9 @@ public class MainActivity extends Activity {
 
     /** Lo que hace cada comando, en el mismo orden que CV_CLAVES y que cvEjecutar. */
     private static final String[] CV_AYUDA = {
+        "Reducir ruido: baja el ruido de fondo de una grabación de voz.",
+        "Convertir a MP3: guarda una copia de un audio en otro formato.",
+        "Reproducir: reproduce un audio o un video dentro de la aplicación.",
         "Abrir archivos: abre el administrador de archivos del teléfono para que elijas un audio o "
                 + "un video, y después eliges qué hacer con él.",
         "Elegir un video: abre el administrador de archivos para elegir un video.",
@@ -6214,6 +6252,15 @@ public class MainActivity extends Activity {
         switch (i) {
             case 43:
                 entrar(this::sqInicio, this::sqManual);
+                break;
+            case 44:
+                entrar(this::rrInicio, this::rrManual);
+                break;
+            case 45:
+                entrar(this::cfInicio, this::cfManual);
+                break;
+            case 46:
+                menuReproducir();
                 break;
             case 41:
                 entrar(this::fdInicio, this::fdManual);
@@ -7232,8 +7279,7 @@ public class MainActivity extends Activity {
                 + (efColocados.size() == 1 ? " efecto" : " efectos")
                 + " en sus momentos. Si un efecto se pasa del final, el audio se alarga.");
         final EditText nombre = campoNombre("Nombre del archivo", efNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> efFormato, v -> efFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> efFormato, v -> efFormato = v);
         boton("Guardar el audio con los efectos", () -> {
             efNombreSalida = nombre.getText().toString();
             efExportar(volverAqui);
@@ -7241,10 +7287,12 @@ public class MainActivity extends Activity {
     }
 
     private void efExportar(final Runnable volverAqui) {
-        final boolean wav = efFormato == 1;
+        final boolean mp3 = efFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = efFormato == 1 || mp3;
         final String nombre = nombreArchivo(efNombreSalida, "Audio con efectos")
-                + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+                + Mp3.extension(efFormato);
+        final String mime = Mp3.mime(efFormato);
         final File tmp = cache(wav ? "efectos_salida.wav" : "efectos_salida.m4a");
         final File pcm = efPcm;
         final EfArreglos a = efArreglos(efColocados);
@@ -7257,7 +7305,7 @@ public class MainActivity extends Activity {
                         tmp.delete();
                         Audio.exportarEfectos(pcm, a.archivos, a.segundos, a.volumenes, a.parteIni,
                                 a.parteDur, wav, tmp, p, c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                     } finally {
                         tmp.delete();
                     }
@@ -7962,6 +8010,15 @@ public class MainActivity extends Activity {
         texto("Para cambiar el fondo de una foto se usa la separación de selfies de ML Kit, de "
                 + "Google. La foto se procesa en el teléfono; la biblioteca puede enviar a Google "
                 + "datos técnicos de funcionamiento, no la foto.");
+        texto("La reducción de ruido usa la red neuronal RNNoise, de Xiph.Org, Mozilla y "
+                + "Jean-Marc Valin, con licencia BSD de 3 cláusulas, pasada a Java. Copyright (c) "
+                + "2017 Mozilla; 2007-2017 Jean-Marc Valin; 2005-2017 Xiph.Org Foundation; "
+                + "2003-2004 Mark Borgerding. El texto completo de la licencia está en el archivo "
+                + "RedRuido.java del código.");
+        texto("El MP3 se crea con el codificador LAME (licencia LGPL) a través de la librería "
+                + "TAndroidLame, de Naman Dwivedi (licencia GPL versión 3). Por esa librería, la "
+                + "aplicación ya compilada se distribuye bajo las condiciones de la GPL versión 3; "
+                + "el código propio de Estudio sigue disponible con licencia MIT.");
         texto("Las ideas y sugerencias son de la comunidad de Café Tecnológico.");
         boton("Sitio de ElevenLabs", () -> abrir(ElevenLabs.URL_SITIO));
         boton("Volver", this::mostrarAcerca);
@@ -9369,8 +9426,7 @@ public class MainActivity extends Activity {
         }
         texto("El audio recortado dura " + duracion(rcMarcos) + ".");
         final EditText nombre = campoNombre("Nombre del archivo", rcNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> rcFormato, v -> rcFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> rcFormato, v -> rcFormato = v);
         boton("Guardar el audio recortado", () -> {
             rcNombreSalida = nombre.getText().toString();
             rcExportar(volverAqui);
@@ -9378,10 +9434,12 @@ public class MainActivity extends Activity {
     }
 
     private void rcExportar(final Runnable volverAqui) {
-        final boolean wav = rcFormato == 1;
+        final boolean mp3 = rcFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = rcFormato == 1 || mp3;
         final String nombre = nombreArchivo(rcNombreSalida, "Audio recortado")
-                + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+                + Mp3.extension(rcFormato);
+        final String mime = Mp3.mime(rcFormato);
         final File tmp = cache(wav ? "recorte_salida.wav" : "recorte_salida.m4a");
         final File pcm = rcPcm;
         final Uri[] resultado = new Uri[1];
@@ -9392,7 +9450,7 @@ public class MainActivity extends Activity {
                         tmp.delete();
                         if (wav) Audio.pcmAWav(pcm, tmp, escalar(p, 0, 95), c);
                         else Audio.pcmAM4a(pcm, tmp, escalar(p, 0, 95), c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                     } finally {
                         tmp.delete();
                     }
@@ -9640,8 +9698,7 @@ public class MainActivity extends Activity {
                 * Audio.HZ)) + ".");
         ciclo("Pausa", UA_PAUSAS_TXT, () -> uaPausa, v -> uaPausa = v);
         final EditText nombre = campoNombre("Nombre del archivo", uaNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> uaFormato, v -> uaFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> uaFormato, v -> uaFormato = v);
         boton("Unir y guardar el audio", () -> {
             uaNombreSalida = nombre.getText().toString();
             uaExportar(volverAqui);
@@ -9649,9 +9706,11 @@ public class MainActivity extends Activity {
     }
 
     private void uaExportar(final Runnable volverAqui) {
-        final boolean wav = uaFormato == 1;
-        final String nombre = nombreArchivo(uaNombreSalida, "Audios unidos") + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+        final boolean mp3 = uaFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = uaFormato == 1 || mp3;
+        final String nombre = nombreArchivo(uaNombreSalida, "Audios unidos") + Mp3.extension(uaFormato);
+        final String mime = Mp3.mime(uaFormato);
         final List<File> archivos = new ArrayList<>();
         for (UaClip c : uaClips) archivos.add(c.pcm);
         final double pausa = UA_PAUSAS[uaPausa];
@@ -9668,7 +9727,7 @@ public class MainActivity extends Activity {
                         Edicion.unir(archivos, pausa, unido, escalar(p, 0, 40), c);
                         if (wav) Audio.pcmAWav(unido, tmp, escalar(p, 40, 95), c);
                         else Audio.pcmAM4a(unido, tmp, escalar(p, 40, 95), c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                     } finally {
                         unido.delete();
                         tmp.delete();
@@ -9939,8 +9998,7 @@ public class MainActivity extends Activity {
     private void vvBloqueGuardar(final Runnable volverAqui) {
         texto(vvResumen());
         final EditText nombre = campoNombre("Nombre del archivo", vvNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> vvFormato, v -> vvFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> vvFormato, v -> vvFormato = v);
         boton("Guardar el audio con la nueva velocidad", () -> {
             if (vvCampo != null && vvEstado != null && !vvLeer(vvCampo, vvEstado)) {
                 aviso(vvEstado.getText().toString());
@@ -9956,10 +10014,12 @@ public class MainActivity extends Activity {
     }
 
     private void vvExportar(final Runnable volverAqui) {
-        final boolean wav = vvFormato == 1;
+        final boolean mp3 = vvFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = vvFormato == 1 || mp3;
         final String nombre = nombreArchivo(vvNombreSalida, "Audio con otra velocidad")
-                + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+                + Mp3.extension(vvFormato);
+        final String mime = Mp3.mime(vvFormato);
         final File pcm = vvPcm;
         final double vel = vvVel;
         final boolean tono = vvTono;
@@ -9976,7 +10036,7 @@ public class MainActivity extends Activity {
                         Edicion.velocidad(pcm, tmpPcm, vel, tono, escalar(p, 0, 70), c);
                         if (wav) Audio.pcmAWav(tmpPcm, tmp, escalar(p, 70, 95), c);
                         else Audio.pcmAM4a(tmpPcm, tmp, escalar(p, 70, 95), c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                     } finally {
                         tmpPcm.delete();
                         tmp.delete();
@@ -10090,6 +10150,12 @@ public class MainActivity extends Activity {
      */
     private int cvBuscar(String n) {
         boolean video = n.contains("video");
+        if (!video && n.contains("ruido")) return 44;
+        if (!video && (n.contains("convert") || n.contains("formato") || n.contains("mp3"))
+                && !n.contains("texto") && !n.contains("transcrib")) {
+            return 45;
+        }
+        if (n.contains("reproduc")) return 46;
         if (!video && n.contains("silencio")
                 && (n.contains("quit") || n.contains("elimin") || n.contains("recort")
                 || n.contains("cortar") || n.contains("saltar") || n.contains("sin silencio")
@@ -12203,8 +12269,7 @@ public class MainActivity extends Activity {
         }
         texto("El audio con las pausas dura " + textoMomento(ipMarcas.total) + ".");
         final EditText nombre = campoNombre("Nombre del archivo", ipNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> ipFormato, v -> ipFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> ipFormato, v -> ipFormato = v);
         boton("Guardar el audio con pausas", () -> {
             detenerEscucha();
             ipNombreSalida = nombre.getText().toString();
@@ -12213,10 +12278,12 @@ public class MainActivity extends Activity {
     }
 
     private void ipExportar(final Runnable volverAqui) {
-        final boolean wav = ipFormato == 1;
+        final boolean mp3 = ipFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = ipFormato == 1 || mp3;
         final String nombre = nombreArchivo(ipNombreSalida, "Audio con pausas")
-                + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+                + Mp3.extension(ipFormato);
+        final String mime = Mp3.mime(ipFormato);
         final File pcm = ipPcm;
         final File tmp = cache(wav ? "pausas_salida.wav" : "pausas_salida.m4a");
         final Uri[] resultado = new Uri[1];
@@ -12227,7 +12294,7 @@ public class MainActivity extends Activity {
                         tmp.delete();
                         if (wav) Audio.pcmAWav(pcm, tmp, escalar(p, 0, 95), c);
                         else Audio.pcmAM4a(pcm, tmp, escalar(p, 0, 95), c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                     } finally {
                         tmp.delete();
                     }
@@ -13334,8 +13401,7 @@ public class MainActivity extends Activity {
         texto(amResumen(amA));
         texto("Se guarda una copia nueva, con otro nombre: tu audio original no se cambia.");
         final EditText nombre = campoNombre("Nombre del archivo", amNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> amFormato, v -> amFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> amFormato, v -> amFormato = v);
         boton("Guardar una copia con el nuevo volumen", () -> {
             if (!amLeer(amA)) {
                 aviso(amA.estado.getText().toString());
@@ -13355,10 +13421,12 @@ public class MainActivity extends Activity {
     }
 
     private void amExportar(final Runnable volverAqui) {
-        final boolean wav = amFormato == 1;
+        final boolean mp3 = amFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = amFormato == 1 || mp3;
         final String nombre = nombreArchivo(amNombreSalida, "Audio con otro volumen")
-                + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+                + Mp3.extension(amFormato);
+        final String mime = Mp3.mime(amFormato);
         final File pcm = amPcm;
         final double g = amA.ganancia;
         final boolean lim = amA.limitador;
@@ -13376,7 +13444,7 @@ public class MainActivity extends Activity {
                         est[0] = Volumen.aArchivo(pcm, tmpPcm, g, lim, escalar(p, 0, 70), c);
                         if (wav) Audio.pcmAWav(tmpPcm, tmp, escalar(p, 70, 95), c);
                         else Audio.pcmAM4a(tmpPcm, tmp, escalar(p, 70, 95), c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                     } finally {
                         tmpPcm.delete();
                         tmp.delete();
@@ -13811,8 +13879,7 @@ public class MainActivity extends Activity {
         texto(CambioTono.describir(tnA.semitonos));
         texto("Se guarda una copia nueva, con otro nombre: tu audio original no se cambia.");
         final EditText nombre = campoNombre("Nombre del archivo", taNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> taFormato, v -> taFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> taFormato, v -> taFormato = v);
         boton("Guardar una copia con el nuevo tono", () -> {
             if (!tnLeer(tnA)) {
                 aviso(tnA.estado.getText().toString());
@@ -13828,10 +13895,12 @@ public class MainActivity extends Activity {
     }
 
     private void taExportar(final Runnable volverAqui) {
-        final boolean wav = taFormato == 1;
+        final boolean mp3 = taFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = taFormato == 1 || mp3;
         final String nombre = nombreArchivo(taNombreSalida, "Audio con otro tono")
-                + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+                + Mp3.extension(taFormato);
+        final String mime = Mp3.mime(taFormato);
         final File pcm = taPcm;
         final double st = tnA.semitonos;
         final File tmpPcm = cache("tono_salida.pcm");
@@ -13847,7 +13916,7 @@ public class MainActivity extends Activity {
                         Edicion.tono(pcm, tmpPcm, st, escalar(p, 0, 75), c);
                         if (wav) Audio.pcmAWav(tmpPcm, tmp, escalar(p, 75, 95), c);
                         else Audio.pcmAM4a(tmpPcm, tmp, escalar(p, 75, 95), c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                     } finally {
                         tmpPcm.delete();
                         tmp.delete();
@@ -14746,8 +14815,7 @@ public class MainActivity extends Activity {
     private void fdBloqueGuardar(final Runnable volverAqui) {
         texto("Se guarda una copia nueva: tu audio original no se cambia.");
         final EditText nombre = campoNombre("Nombre del archivo", fdNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> fdFormato, v -> fdFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> fdFormato, v -> fdFormato = v);
         boton("Guardar una copia desvanecida", () -> {
             if (fdEntrada == 0 && fdSalida == 0) {
                 aviso("Elige cuánto desvanecer al inicio, al final o en los dos.");
@@ -14760,10 +14828,12 @@ public class MainActivity extends Activity {
 
     private void fdExportar(final Runnable volverAqui) {
         detenerVista();
-        final boolean wav = fdFormato == 1;
+        final boolean mp3 = fdFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = fdFormato == 1 || mp3;
         final String nombre = nombreArchivo(fdNombreSalida, "Audio desvanecido")
-                + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+                + Mp3.extension(fdFormato);
+        final String mime = Mp3.mime(fdFormato);
         final File pcm = fdPcm;
         final long entrada = fdDuracion(fdEntrada);
         final long salida = fdDuracion(fdSalida);
@@ -14779,7 +14849,7 @@ public class MainActivity extends Activity {
                         Desvanecer.aArchivo(pcm, tmpPcm, entrada, salida, escalar(p, 0, 50), c);
                         if (wav) Audio.pcmAWav(tmpPcm, tmp, escalar(p, 50, 95), c);
                         else Audio.pcmAM4a(tmpPcm, tmp, escalar(p, 50, 95), c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                     } finally {
                         tmpPcm.delete();
                         tmp.delete();
@@ -15038,8 +15108,7 @@ public class MainActivity extends Activity {
     private void sqBloqueGuardar(final Runnable volverAqui) {
         texto("Se guarda una copia nueva: tu audio original no se cambia.");
         final EditText nombre = campoNombre("Nombre del archivo", sqNombreSalida);
-        ciclo("Formato", new String[] {"M4A, recomendado: pesa poco y suena bien",
-                "WAV, sin compresión: pesa mucho"}, () -> sqFormato, v -> sqFormato = v);
+        ciclo("Formato", Mp3.FORMATOS, () -> sqFormato, v -> sqFormato = v);
         boton("Guardar una copia sin los silencios largos", () -> {
             if (sqCortes.isEmpty()) {
                 aviso("Con estos ajustes no hay silencios que quitar. Cambia los ajustes.");
@@ -15052,10 +15121,12 @@ public class MainActivity extends Activity {
 
     private void sqExportar(final Runnable volverAqui) {
         detenerVista();
-        final boolean wav = sqFormato == 1;
+        final boolean mp3 = sqFormato == 2;
+        // Para MP3 primero se hace un WAV de trabajo y después se comprime.
+        final boolean wav = sqFormato == 1 || mp3;
         final String nombre = nombreArchivo(sqNombreSalida, "Audio sin silencios")
-                + (wav ? ".wav" : ".m4a");
-        final String mime = wav ? "audio/x-wav" : "audio/mp4";
+                + Mp3.extension(sqFormato);
+        final String mime = Mp3.mime(sqFormato);
         final File pcm = sqPcm;
         final List<long[]> cortes = new ArrayList<>(sqCortes);
         final long antes = sqMarcos;
@@ -15073,7 +15144,7 @@ public class MainActivity extends Activity {
                         Silencios.aArchivo(pcm, tmpPcm, cortes, escalar(p, 0, 50), c);
                         if (wav) Audio.pcmAWav(tmpPcm, tmp, escalar(p, 50, 95), c);
                         else Audio.pcmAM4a(tmpPcm, tmp, escalar(p, 50, 95), c);
-                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                        resultado[0] = guardarAudio(tmp, nombre, mime, mp3, c);
                     } finally {
                         tmpPcm.delete();
                         tmp.delete();
@@ -15145,6 +15216,373 @@ public class MainActivity extends Activity {
             sqBloqueAjustes();
             encabezado("Guardar");
             sqBloqueGuardar(this::sqManual);
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // EFECTOS EN ZIP COMPARTIDOS DESDE ARCHIVOS (versión 2.6)
+    // =====================================================================
+
+    private void zipCompartido(final Uri u, final String nombre) {
+        nuevaPantalla("Archivo ZIP recibido", this::mostrarMenu);
+        String t = "Recibí " + nombre + ". Puedo importar sus audios a Mis efectos.";
+        texto(t);
+        guia(t);
+        boton("Importar sus audios a Mis efectos", () ->
+                efImportarZip(u, this::mostrarEfectosImportados));
+        boton("No importar, ir al menú", this::mostrarMenu);
+    }
+
+    private void mostrarEfectosImportados() {
+        nuevaPantalla("Mis efectos", this::mostrarMenu);
+        efBloqueBiblioteca(this::mostrarEfectosImportados);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // REPRODUCIR UN AUDIO O UN VIDEO (versión 2.6)
+    // =====================================================================
+
+    private static final int PEDIDO_REPRODUCIR = 27;
+
+    private void menuReproducir() {
+        new AlertDialog.Builder(this)
+                .setTitle("¿Qué quieres reproducir?")
+                .setItems(new String[] {"Un audio", "Un video"}, (d, cual) ->
+                        elegirArchivo(PEDIDO_REPRODUCIR, cual == 0 ? "audio/*" : "video/*", false,
+                                uris -> abrirReproductor(uris.get(0))))
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void abrirReproductor(Uri u) {
+        String mime = null;
+        try {
+            mime = getContentResolver().getType(u);
+        } catch (Exception ignorada) {
+            // se usa el tipo de audio
+        }
+        if (mime == null || !(mime.startsWith("audio/") || mime.startsWith("video/"))) {
+            mime = "audio/*";
+        }
+        abrirArchivo(u, mime);
+    }
+
+    /** Guarda un audio; si se pidió MP3, el archivo de trabajo es un WAV que primero se comprime. */
+    private Uri guardarAudio(File tmp, String nombre, String mime, boolean mp3,
+            Audio.Cancelado can) throws Exception {
+        if (!mp3) return Audio.guardar(this, tmp, nombre, mime, false);
+        runOnUiThread(() -> {
+            if (estadoTrabajo != null) estadoTrabajo.setText("Convirtiendo a MP3.");
+        });
+        final File comprimido = new File(tmp.getPath() + ".mp3");
+        try {
+            comprimido.delete();
+            Mp3.desdeWav(tmp, comprimido, can);
+            return Audio.guardar(this, comprimido, nombre, mime, false);
+        } finally {
+            comprimido.delete();
+        }
+    }
+
+    // =====================================================================
+    // CONVERTIR UN AUDIO A OTRO FORMATO (versión 2.6)
+    // =====================================================================
+
+    private static final int PEDIDO_CONVERTIR = 26;
+    private static final String[] CF_FORMATOS = {"MP3, compatible con casi todo",
+        "M4A, pesa poco y suena bien", "WAV, sin compresión: pesa mucho",
+        "OGG con Opus, como las notas de voz"};
+    private static final String[] CF_EXT = {".mp3", ".m4a", ".wav", ".ogg"};
+    private static final String[] CF_MIME = {"audio/mpeg", "audio/mp4", "audio/x-wav", "audio/ogg"};
+
+    private File cfPcm;
+    private String cfNombre = "";
+    private long cfMarcos;
+    private int cfFormato = 0;
+    private String cfNombreSalida = "Audio convertido";
+
+    private void cfCargar(final Uri u, final String nombre, final Runnable alTerminar,
+            final Runnable atras) {
+        final File pcm = cache("convertir.pcm");
+        prepararAudio(u, nombre, pcm, marcos -> {
+            cfNombre = nombre;
+            cfPcm = pcm;
+            cfMarcos = marcos;
+            String base = sinExtension(nombre);
+            cfNombreSalida = base.isEmpty() ? "Audio convertido" : base;
+            alTerminar.run();
+        }, atras);
+    }
+
+    private void cfInicio() {
+        nuevaPantalla("Convertir un audio a otro formato", this::mostrarMenu);
+        String t = "Vamos a guardar una copia de tu audio en otro formato: MP3, M4A, WAV u OGG. "
+                + "También sirve el sonido de un video. Tu archivo original no se cambia.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::cfManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void cfManual() {
+        nuevaPantalla("Convertir un audio", this::mostrarMenu);
+        boolean hay = cfPcm != null && cfPcm.exists();
+        texto(hay ? "Audio: " + cfNombre + ". Dura " + duracion(cfMarcos) + "."
+                : "Todavía no elegiste el audio.");
+        boton(hay ? "Cambiar el audio" : "Elegir el audio", () ->
+                elegirArchivo(PEDIDO_CONVERTIR, "audio/*", false, uris ->
+                        cfCargar(uris.get(0), nombreDe(uris.get(0)), this::cfManual,
+                                this::cfManual)));
+        if (hay) {
+            final EditText nombre = campoNombre("Nombre del archivo", cfNombreSalida);
+            ciclo("Formato de salida", CF_FORMATOS, () -> cfFormato, v -> cfFormato = v);
+            boton("Convertir y guardar", () -> {
+                cfNombreSalida = nombre.getText().toString();
+                cfExportar();
+            });
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void cfExportar() {
+        detenerVista();
+        final int formato = cfFormato;
+        final String nombre = nombreArchivo(cfNombreSalida, "Audio convertido") + CF_EXT[formato];
+        final String mime = CF_MIME[formato];
+        final File pcm = cfPcm;
+        final File tmp = cache("convertido" + CF_EXT[formato]);
+        final Uri[] resultado = new Uri[1];
+        trabajar("Convirtiendo el audio",
+                "Estoy guardando una copia en el formato elegido. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmp.delete();
+                        if (formato == 0) Mp3.desdePcm(pcm, 0, tmp, escalar(p, 0, 95), c);
+                        else if (formato == 1) Audio.pcmAM4a(pcm, tmp, escalar(p, 0, 95), c);
+                        else if (formato == 2) Audio.pcmAWav(pcm, tmp, escalar(p, 0, 95), c);
+                        else Ogg.desdePcm(pcm, tmp, escalar(p, 0, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                    } finally {
+                        tmp.delete();
+                    }
+                },
+                () -> rrResultado(resultado[0], nombre, mime, "Audio convertido", this::cfManual),
+                this::cfManual);
+    }
+
+    // =====================================================================
+    // REDUCIR EL RUIDO DE FONDO (versión 2.6, sugerencia de Israel, de Venezuela)
+    // =====================================================================
+
+    private static final int PEDIDO_RUIDO = 25;
+    private static final float[] RR_VALORES = {0.55f, 0.8f, 1f};
+    private static final String[] RR_TXT = {"suave", "normal", "fuerte"};
+
+    private File rrPcm;
+    private String rrNombre = "";
+    private long rrMarcos;
+    private int rrIntensidad = 1;
+    private int rrFormato = 0;
+    private long rrDesde = 0; // dónde empieza la muestra que se escucha
+    private boolean rrPreparando = false;
+    private String rrNombreSalida = "Audio con menos ruido";
+
+    private void rrCargar(final Uri u, final String nombre, final Runnable alTerminar,
+            final Runnable atras) {
+        final File pcm = cache("ruido.pcm");
+        prepararAudio(u, nombre, pcm, marcos -> {
+            rrNombre = nombre;
+            rrPcm = pcm;
+            rrMarcos = marcos;
+            rrDesde = 0;
+            String base = sinExtension(nombre);
+            rrNombreSalida = base.isEmpty() ? "Audio con menos ruido" : base + " con menos ruido";
+            alTerminar.run();
+        }, atras);
+    }
+
+    private void rrBloqueAudio(final Runnable refrescar) {
+        boolean hay = rrPcm != null && rrPcm.exists();
+        texto(hay ? "Audio: " + rrNombre + ". Dura " + duracion(rrMarcos) + "."
+                : "Todavía no elegiste el audio.");
+        boton(hay ? "Cambiar el audio" : "Elegir el audio", () ->
+                elegirArchivo(PEDIDO_RUIDO, "audio/*", false, uris ->
+                        rrCargar(uris.get(0), nombreDe(uris.get(0)), refrescar, refrescar)));
+    }
+
+    private void rrBloqueAjustes() {
+        texto("Funciona mejor con voz hablada y con ruidos parejos: ventilador, aire, zumbido o "
+                + "calle. No está pensada para música: puede dañarla.");
+        ciclo("Intensidad", RR_TXT, () -> rrIntensidad, v -> rrIntensidad = v);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar 10 segundos con menos ruido", () -> rrOir(estado, true));
+        boton("Escuchar esos mismos 10 segundos sin cambios", () -> rrOir(estado, false));
+        boton("Pasar a los siguientes 10 segundos", () -> {
+            detenerVista();
+            rrDesde += 10L * Audio.HZ;
+            if (rrDesde >= rrMarcos) rrDesde = 0;
+            estado.setText("La muestra empieza ahora en " + textoDuracion(rrDesde / Audio.HZ) + ".");
+        });
+        boton("Detener", () -> {
+            detenerVista();
+            estado.setText("Detenido.");
+        });
+    }
+
+    private void rrOir(final TextView estado, final boolean limpio) {
+        if (rrPreparando || rrPcm == null) return;
+        if (tts != null) tts.stop();
+        detenerVista();
+        final int id = pantallaId;
+        final File pcm = rrPcm;
+        final long desde = rrDesde;
+        final float intensidad = RR_VALORES[rrIntensidad];
+        rrPreparando = true;
+        estado.setText(limpio ? "Preparando la muestra." : "Escuchando sin cambios.");
+        new Thread(() -> {
+            short[] datos = null;
+            String falla = null;
+            try {
+                if (limpio) {
+                    // La red se acostumbra al ruido con los 2 segundos anteriores.
+                    long antes = Math.min(desde, 2L * Audio.HZ);
+                    File muestra = cache("ruido_muestra.pcm");
+                    LimpiarRuido.aArchivo(pcm, muestra, desde - antes, desde + 10L * Audio.HZ,
+                            intensidad, null, null);
+                    datos = Audio.tramo(muestra, antes, 10);
+                    muestra.delete();
+                } else {
+                    datos = Audio.tramo(pcm, desde, 10);
+                }
+            } catch (Throwable e) {
+                Registro.error("la muestra de reducción de ruido", e);
+                falla = textoError(e);
+            }
+            final short[] d = datos;
+            final String f = falla;
+            runOnUiThread(() -> {
+                rrPreparando = false;
+                if (id != pantallaId) return;
+                if (f != null) {
+                    estado.setText("No pude preparar la muestra. " + f);
+                    return;
+                }
+                estado.setText(limpio ? "Escuchando con menos ruido." : "Escuchando sin cambios.");
+                reproducir(d, () -> {
+                    if (id == pantallaId) estado.setText("Terminó la muestra.");
+                });
+            });
+        }).start();
+    }
+
+    private void rrBloqueGuardar(final Runnable volverAqui) {
+        texto("Se guarda una copia nueva: tu audio original no se cambia.");
+        final EditText nombre = campoNombre("Nombre del archivo", rrNombreSalida);
+        ciclo("Formato", Mp3.FORMATOS, () -> rrFormato, v -> rrFormato = v);
+        boton("Guardar una copia con menos ruido", () -> {
+            rrNombreSalida = nombre.getText().toString();
+            rrExportar(volverAqui);
+        });
+    }
+
+    private void rrExportar(final Runnable volverAqui) {
+        detenerVista();
+        final int formato = rrFormato;
+        final String nombre = nombreArchivo(rrNombreSalida, "Audio con menos ruido")
+                + Mp3.extension(formato);
+        final String mime = Mp3.mime(formato);
+        final File pcm = rrPcm;
+        final long marcos = rrMarcos;
+        final float intensidad = RR_VALORES[rrIntensidad];
+        final File tmpPcm = cache("ruido_salida.pcm");
+        final File tmp = cache("ruido_salida" + Mp3.extension(formato));
+        final Uri[] resultado = new Uri[1];
+        trabajar("Reduciendo el ruido",
+                "Estoy limpiando tu audio. Si es largo puede tardar varios minutos. Mantén la "
+                        + "aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmpPcm.delete();
+                        tmp.delete();
+                        LimpiarRuido.aArchivo(pcm, tmpPcm, 0, marcos, intensidad,
+                                escalar(p, 0, 70), c);
+                        if (formato == 2) Mp3.desdePcm(tmpPcm, 0, tmp, escalar(p, 70, 95), c);
+                        else if (formato == 1) Audio.pcmAWav(tmpPcm, tmp, escalar(p, 70, 95), c);
+                        else Audio.pcmAM4a(tmpPcm, tmp, escalar(p, 70, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, mime, false);
+                    } finally {
+                        tmpPcm.delete();
+                        tmp.delete();
+                    }
+                },
+                () -> rrResultado(resultado[0], nombre, mime, "Audio con menos ruido", volverAqui),
+                volverAqui);
+    }
+
+    /** Pantalla final de reducir ruido y de convertir. */
+    private void rrResultado(final Uri uri, String nombre, final String mime, String titulo,
+            final Runnable volverAqui) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        ultimaMezclaUri = uri;
+        ultimaMezclaNombre = guardado;
+        nuevaPantalla("Audio guardado", this::mostrarMenu);
+        String t = titulo + ": se guardó una copia nueva en la carpeta Música, dentro de la "
+                + "carpeta " + Audio.CARPETA + ", con el nombre " + guardado + ".";
+        texto(t);
+        guia("Listo. " + t);
+        boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
+        boton("Compartir el audio", () -> compartir(uri, mime));
+        boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
+        boton("Volver a la herramienta", volverAqui);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void rrInicio() {
+        nuevaPantalla("Reducir el ruido de fondo", this::mostrarMenu);
+        String t = "Vamos a bajar el ruido de fondo de una grabación de voz. Te guiaré en tres "
+                + "pasos: el audio, la intensidad escuchando cómo queda, y guardar una copia. Todo "
+                + "se hace en tu teléfono, sin internet.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::rrPasoAudio);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void rrPasoAudio() {
+        nuevaPantalla("Paso 1: el audio", this::rrInicio);
+        guia("Elige el audio.");
+        rrBloqueAudio(this::rrPasoAudio);
+        if (rrPcm != null) boton("Siguiente: intensidad", this::rrPasoAjustes);
+        boton("Atrás", this::rrInicio);
+    }
+
+    private void rrPasoAjustes() {
+        nuevaPantalla("Paso 2: intensidad", this::rrPasoAudio);
+        guia("Elige la intensidad y escucha cómo queda.");
+        rrBloqueAjustes();
+        boton("Se oye bien, continuar", this::rrPasoGuardar);
+        boton("Atrás", this::rrPasoAudio);
+    }
+
+    private void rrPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar", this::rrPasoAjustes);
+        guia("Último paso. Elige el nombre y el formato, y guarda.");
+        rrBloqueGuardar(this::rrPasoGuardar);
+        boton("Atrás", this::rrPasoAjustes);
+    }
+
+    private void rrManual() {
+        nuevaPantalla("Reducir ruido, modo manual", this::mostrarMenu);
+        encabezado("Audio");
+        rrBloqueAudio(this::rrManual);
+        if (rrPcm != null && rrPcm.exists()) {
+            encabezado("Intensidad");
+            rrBloqueAjustes();
+            encabezado("Guardar");
+            rrBloqueGuardar(this::rrManual);
         }
         boton("Volver al menú", this::mostrarMenu);
     }
