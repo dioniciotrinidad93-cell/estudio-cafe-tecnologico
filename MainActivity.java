@@ -1410,6 +1410,9 @@ public class MainActivity extends Activity {
         boton("Cambiar la velocidad de un video", () -> entrar(this::svInicio, this::svManual));
         boton("Subir el volumen de un video", () -> entrar(this::voInicio, this::voManual));
         boton("Cambiar el tono del sonido de un video", () -> entrar(this::tvInicio, this::tvManual));
+        boton("Reducir el ruido de fondo de un video", () -> entrar(this::nvInicio, this::nvManual));
+        boton("Poner una imagen al final de un video", () -> entrar(this::fiInicio, this::fiManual));
+        boton("Revisar un video para Instagram y Facebook", () -> entrar(this::igInicio, this::igManual));
         boton("Agregar efectos de sonido a un video", () -> entrar(this::evInicio, this::evManual));
         boton("Reproducir un audio o un video", this::menuReproducir);
         boton("Convertir un audio a otro formato (MP3, M4A, WAV u OGG)", () ->
@@ -1807,6 +1810,11 @@ public class MainActivity extends Activity {
                     () -> empezar(this::svPasoVelocidad, this::svManual), this::mostrarMenu));
             boton("Subirle el volumen a este video", () -> voCargar(u, nombre, info,
                     () -> empezar(this::voPasoVolumen, this::voManual), this::mostrarMenu));
+            boton("Reducirle el ruido de fondo a este video", () -> nvCargar(u, nombre, info,
+                    () -> empezar(this::nvPasoAjustes, this::nvManual), this::mostrarMenu));
+            boton("Ponerle una imagen al final a este video", () -> fiCargar(u, nombre, info,
+                    () -> empezar(this::fiPasoImagen, this::fiManual), this::mostrarMenu));
+            boton("Revisar este video para Instagram y Facebook", () -> igAbrir(u, nombre, info));
             boton("Cambiarle el tono del sonido a este video", () -> tvCargar(u, nombre, info,
                     () -> empezar(this::tvPasoTono, this::tvManual), this::mostrarMenu));
             boton("Agregarle efectos de sonido a este video", () -> evCargar(u, nombre, info,
@@ -2196,6 +2204,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir la mezcla", () -> abrirArchivo(uri, mime));
         boton("Compartir la mezcla", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Crear un video con esta mezcla", () -> vdUsarAudioExistente(uri, guardado));
         boton("Hacer otra mezcla", () -> {
             reiniciarMezcla();
@@ -3348,6 +3357,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el video", () -> abrirArchivo(uri, "video/mp4"));
         boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        botonEliminar(uri, true);
         botonesDelVideo(uri, guardado);
         boton("Crear otro video", () -> {
             vdImagenes.clear();
@@ -4114,6 +4124,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el video", () -> abrirArchivo(uri, "video/mp4"));
         boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        botonEliminar(uri, true);
         botonesDelVideo(uri, guardado);
         boton("Probar otro audio con este mismo video", () -> {
             avNuevoPcm = null;
@@ -4399,6 +4410,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
         boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
         boton("Probar otro efecto con el mismo audio", () ->
                 empezar(this::vzPasoEfecto, this::vzManual));
@@ -4897,6 +4909,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir la grabación", () -> abrirArchivo(uri, mime));
         boton("Compartir la grabación", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Mezclarla con música de fondo", () ->
                 mzCargar(true, uri, guardado,
                         () -> empezar(this::mzPasoMusica, this::mzManual), this::mostrarMenu));
@@ -5103,6 +5116,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
         boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Mezclarlo con música de fondo", () ->
                 mzCargar(true, uri, guardado,
                         () -> empezar(this::mzPasoMusica, this::mzManual), this::mostrarMenu));
@@ -7324,6 +7338,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
         boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
         boton("Ponerlo como audio de un video del teléfono", () ->
                 avCargarAudio(uri, guardado, this::avDespuesDeAudio, this::mostrarMenu));
@@ -7662,6 +7677,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Ver el video", () -> abrirArchivo(uri, "video/mp4"));
         boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        botonEliminar(uri, true);
         botonesDelVideo(uri, guardado);
         boton("Unir otros videos", () -> {
             uvReiniciar();
@@ -9469,6 +9485,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
         boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
         boton("Hacer otro corte al mismo audio entero", () -> {
             rcPcm = rcOrig;
@@ -9747,6 +9764,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
         boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
         boton("Unir otros audios", () -> {
             uaReiniciar();
@@ -10056,6 +10074,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
         boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
         boton("Probar otra velocidad con el mismo audio", () ->
                 empezar(this::vvPasoVelocidad, this::vvManual));
@@ -10646,6 +10665,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el video", () -> abrirArchivo(uri, "video/mp4"));
         boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        botonEliminar(uri, true);
         botonesDelVideo(uri, guardado);
         boton(textoOtro, otro);
         boton("Volver al menú", this::mostrarMenu);
@@ -11561,7 +11581,10 @@ public class MainActivity extends Activity {
         "Poner una foto en un tramo",
         "Dividirlo en partes",
         "Pasarlo a vertical",
-        "Convertirlo en audio"
+        "Convertirlo en audio",
+        "Ponerle una imagen al final",
+        "Reducirle el ruido de fondo",
+        "Revisarlo para Instagram y Facebook"
     };
 
     /**
@@ -11624,10 +11647,19 @@ public class MainActivity extends Activity {
             case 11:
                 hvAbrir(u, nombre, info);
                 break;
-            default:
+            case 12:
                 eaUsarVideo(u, nombre, info);
                 aviso("Video elegido: " + nombre);
                 empezar(this::eaPasoGuardar, this::eaManual);
+                break;
+            case 13:
+                fiCargar(u, nombre, info, () -> empezar(this::fiPasoImagen, this::fiManual), menu);
+                break;
+            case 14:
+                nvCargar(u, nombre, info, () -> empezar(this::nvPasoAjustes, this::nvManual), menu);
+                break;
+            default:
+                igAbrir(u, nombre, info);
         }
     }
 
@@ -11817,7 +11849,11 @@ public class MainActivity extends Activity {
         "Dividir el video en partes de la duración que se elija, por ejemplo de 90 segundos para "
                 + "estados de WhatsApp.",
         "Pasar un video horizontal a vertical.",
-        "Convertir el video en solo audio."
+        "Convertir el video en solo audio.",
+        "Poner una imagen fija al final del video, por ejemplo un logotipo o una despedida.",
+        "Reducir el ruido de fondo del sonido del video, útil con voz hablada.",
+        "Revisar el video para Instagram y Facebook: duración, formato vertical, resolución y "
+                + "sonido, con título, descripción y etiquetas para publicarlo."
     };
 
     private void dxSugerir() {
@@ -12313,6 +12349,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
         boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
         boton("Seguir con las pausas del mismo audio", () ->
                 empezar(this::ipPasoPausas, this::ipManual));
@@ -13464,6 +13501,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
         boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
         boton("Probar otro volumen con el mismo audio", () ->
                 empezar(this::amPasoVolumen, this::amManual));
@@ -13936,6 +13974,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
         boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
         boton("Probar otro tono con el mismo audio", () ->
                 empezar(this::taPasoTono, this::taManual));
@@ -14869,6 +14908,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
         boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
         boton("Volver al menú", this::mostrarMenu);
     }
@@ -15167,6 +15207,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
         boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
         boton("Volver a los ajustes de silencios", () -> empezar(this::sqPasoAjustes, this::sqManual));
         boton("Volver al menú", this::mostrarMenu);
@@ -15535,6 +15576,7 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
         boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
         boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
         boton("Volver a la herramienta", volverAqui);
         boton("Volver al menú", this::mostrarMenu);
@@ -15585,5 +15627,697 @@ public class MainActivity extends Activity {
             rrBloqueGuardar(this::rrManual);
         }
         boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // ELIMINAR EL RESULTADO (versión 2.7, sugerencia de DJ Cobra, de Bolivia)
+    // =====================================================================
+
+    /** Un botón para borrar el audio o el video que acaba de guardar la aplicación. */
+    private void botonEliminar(final Uri uri, final boolean video) {
+        if (uri == null) return;
+        boton(video ? "Eliminar este video, si no te gustó" : "Eliminar este audio, si no te gustó",
+                () -> preguntarEliminar(uri, video));
+    }
+
+    private void preguntarEliminar(final Uri uri, final boolean video) {
+        new AlertDialog.Builder(this)
+                .setTitle(video ? "¿Eliminar este video?" : "¿Eliminar este audio?")
+                .setMessage("Se borra de tu teléfono la copia que acabas de guardar. No se puede "
+                        + "deshacer. Tu archivo original no se toca.")
+                .setPositiveButton("Eliminar", (d, w) -> eliminarResultado(uri, video))
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void eliminarResultado(Uri uri, boolean video) {
+        int borrados = 0;
+        String falla = null;
+        try {
+            borrados = getContentResolver().delete(uri, null, null);
+        } catch (Throwable e) {
+            Registro.error("eliminar el resultado", e);
+            falla = textoError(e);
+        }
+        if (falla != null) {
+            aviso("No pude eliminarlo. " + falla);
+            return;
+        }
+        if (uri.equals(ultimaMezclaUri)) {
+            ultimaMezclaUri = null;
+            ultimaMezclaNombre = null;
+        }
+        aviso(borrados > 0 ? (video ? "Video eliminado." : "Audio eliminado.")
+                : "Ese archivo ya no estaba en el teléfono.");
+        mostrarMenu();
+    }
+
+    // =====================================================================
+    // IMAGEN AL FINAL DE UN VIDEO (versión 2.7, sugerencia de Ralbert, de Colombia)
+    // =====================================================================
+
+    private static final int[] FI_SEG = {2, 3, 5, 10};
+    private static final String[] FI_TXT = {"2 segundos", "3 segundos", "5 segundos", "10 segundos"};
+
+    private Uri fiUri;
+    private String fiNombre;
+    private Video.Info fiInfo;
+    private Uri fiFoto;
+    private String fiFotoNombre;
+    private int fiTiempo = 1;
+    private final FotoEnVideo.Ajuste fiAjuste = new FotoEnVideo.Ajuste();
+    private String fiNombreSalida = "Video con imagen al final";
+
+    private void fiCargar(final Uri u, final String nombre, final Video.Info info,
+            final Runnable alTerminar, final Runnable atras) {
+        fiUri = u;
+        fiNombre = nombre;
+        fiInfo = info;
+        String base = sinExtension(nombre);
+        fiNombreSalida = base.isEmpty() ? "Video con imagen al final" : base + " con imagen al final";
+        alTerminar.run();
+    }
+
+    private void fiBloqueVideo(final Runnable refrescar) {
+        texto(fiUri == null ? "Todavía no elegiste el video." : textoVideo(fiNombre, fiInfo));
+        boton(fiUri == null ? "Elegir el video" : "Cambiar el video", () ->
+                elegirVideo((u, i) -> fiCargar(u, nombreDe(u), i, refrescar, refrescar), refrescar));
+    }
+
+    private void fiBloqueImagen(final Runnable refrescar) {
+        texto(fiFoto == null ? "Todavía no elegiste la imagen." : "Imagen: " + fiFotoNombre + ".");
+        boton(fiFoto == null ? "Elegir la imagen" : "Cambiar la imagen", () ->
+                elegirOrigenImagenes(false, uris -> {
+                    fiFoto = uris.get(0);
+                    fiFotoNombre = nombreDe(fiFoto);
+                    fiAjuste.giro = 0;
+                    aviso("Imagen elegida: " + fiFotoNombre);
+                    refrescar.run();
+                }));
+        if (fiFoto == null || fiUri == null) return;
+        ciclo("Cuánto tiempo se ve al final", FI_TXT, () -> fiTiempo, v -> fiTiempo = v);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        final Runnable revisar = () -> fiRevisar(estado);
+        ciclo("Cómo se acomoda la imagen", Video.NOMBRES_ENCUADRE, () -> fiAjuste.encuadre, v -> {
+            fiAjuste.encuadre = v;
+            revisar.run();
+        });
+        ciclo("Si rellena el cuadro, se conserva", FotoEnVideo.NOMBRES_PARTE, () -> fiAjuste.parte,
+                v -> {
+                    fiAjuste.parte = v;
+                    revisar.run();
+                });
+        ciclo("Giro de la imagen", FotoEnVideo.NOMBRES_GIRO, () -> fiAjuste.giro, v -> {
+            fiAjuste.giro = v;
+            revisar.run();
+        });
+        boton("Revisar cómo queda", revisar);
+        revisar.run();
+    }
+
+    /** Dice con palabras cómo queda la imagen en el cuadro del video. */
+    private void fiRevisar(final TextView estado) {
+        final Uri foto = fiFoto;
+        final Video.Info info = fiInfo;
+        final FotoEnVideo.Ajuste a = fiCopiaAjuste();
+        final int id = pantallaId;
+        estado.setText("Revisando cómo queda.");
+        new Thread(() -> {
+            String t;
+            try {
+                t = FotoEnVideo.comoQueda(this, foto, info, a);
+            } catch (Throwable e) {
+                Registro.error("revisar la imagen final de un video", e);
+                t = "No pude preparar la imagen. " + textoError(e);
+            }
+            final String texto = t;
+            runOnUiThread(() -> {
+                if (id == pantallaId) estado.setText(texto);
+            });
+        }).start();
+    }
+
+    private FotoEnVideo.Ajuste fiCopiaAjuste() {
+        FotoEnVideo.Ajuste a = new FotoEnVideo.Ajuste();
+        a.encuadre = fiAjuste.encuadre;
+        a.parte = fiAjuste.parte;
+        a.giro = fiAjuste.giro;
+        return a;
+    }
+
+    private void fiBloqueGuardar(final Runnable volverAqui) {
+        if (fiFoto == null) {
+            texto("Primero elige la imagen.");
+            return;
+        }
+        texto("La imagen se verá al final del video durante " + FI_TXT[fiTiempo] + ". El video "
+                + "original no se cambia: se guarda una copia nueva. Para añadir la imagen hay que "
+                + "volver a comprimir el video completo, así que tarda más que un recorte. El sonido "
+                + "del video se conserva; la imagen final queda sin sonido.");
+        final EditText nombre = campoNombre("Nombre del video", fiNombreSalida);
+        boton("Guardar el video con la imagen al final", () -> {
+            fiNombreSalida = nombre.getText().toString();
+            fiExportar(volverAqui);
+        });
+    }
+
+    private void fiExportar(final Runnable volverAqui) {
+        final Uri video = fiUri;
+        final Video.Info info = fiInfo;
+        final Uri foto = fiFoto;
+        final FotoEnVideo.Ajuste a = fiCopiaAjuste();
+        final double seg = FI_SEG[fiTiempo];
+        final String tiempo = FI_TXT[fiTiempo];
+        final String nombre = nombreArchivo(fiNombreSalida, "Video con imagen al final") + ".mp4";
+        final File imagen = cache("fi_imagen.mp4");
+        final File pcm = cache("fi_audio.pcm");
+        final File m4a = cache("fi_audio.m4a");
+        final File salida = cache("fi_salida.mp4");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Poniendo la imagen al final del video",
+                "Estoy añadiendo la imagen al final del video. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        pcm.delete();
+                        m4a.delete();
+                        FotoEnVideo.imagenAlFinal(this, video, info, foto, a, seg, imagen,
+                                escalar(p, 0, 85), c);
+                        boolean copia = info.audio && VideoEdicion.audioCopiable(this, video);
+                        File nuevo = null;
+                        if (info.audio && !copia) {
+                            Audio.decodificar(this, video, pcm, escalar(p, 85, 90), c);
+                            Audio.pcmAM4a(pcm, m4a, escalar(p, 90, 95), c);
+                            nuevo = m4a;
+                        }
+                        FotoEnVideo.ponerSonido(this, imagen, video, nuevo, copia, info.giro,
+                                info.seg + seg, salida, c);
+                        resultado[0] = Audio.guardar(this, salida, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        imagen.delete();
+                        pcm.delete();
+                        m4a.delete();
+                        salida.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre,
+                        " Al final del video se ve la imagen " + fiFotoNombre + " durante " + tiempo
+                                + ".",
+                        "Poner otra imagen al final del mismo video original",
+                        () -> empezar(this::fiPasoImagen, this::fiManual)),
+                volverAqui);
+    }
+
+    private void fiInicio() {
+        nuevaPantalla("Poner una imagen al final de un video", this::mostrarMenu);
+        String t = "Vamos a agregar una imagen al final de un video, que se queda en pantalla el "
+                + "tiempo que elijas: por ejemplo un logotipo, una despedida o tu usuario. La imagen "
+                + "no forma parte del video original, y se guarda una copia nueva. Te guiaré en tres "
+                + "pasos: el video, la imagen y su tiempo, y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::fiPasoVideo);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void fiPasoVideo() {
+        nuevaPantalla("Paso 1: el video", this::fiInicio);
+        guia("Elige el video al que quieres ponerle la imagen al final.");
+        fiBloqueVideo(this::fiPasoVideo);
+        if (fiUri != null) boton("Siguiente: la imagen", this::fiPasoImagen);
+        boton("Atrás", this::fiInicio);
+    }
+
+    private void fiPasoImagen() {
+        nuevaPantalla("Paso 2: la imagen y el tiempo", this::fiPasoVideo);
+        guia("Elige la imagen, cuánto tiempo se ve y cómo se acomoda.");
+        fiBloqueImagen(this::fiPasoImagen);
+        if (fiFoto != null) boton("Siguiente: guardar", this::fiPasoGuardar);
+        boton("Atrás", this::fiPasoVideo);
+    }
+
+    private void fiPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar el video", this::fiPasoImagen);
+        guia("Último paso. Escribe el nombre y guarda el video.");
+        fiBloqueGuardar(this::fiPasoGuardar);
+        boton("Atrás", this::fiPasoImagen);
+    }
+
+    private void fiManual() {
+        nuevaPantalla("Imagen al final de un video, modo manual", this::mostrarMenu);
+        encabezado("Video");
+        fiBloqueVideo(this::fiManual);
+        if (fiUri != null) {
+            encabezado("Imagen y tiempo");
+            fiBloqueImagen(this::fiManual);
+            encabezado("Guardar");
+            fiBloqueGuardar(this::fiManual);
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // REDUCIR EL RUIDO DE FONDO DE UN VIDEO, SIN VOLVER A COMPRIMIR LA IMAGEN (versión 2.7)
+    // =====================================================================
+
+    private Uri nvUri;
+    private String nvNombre;
+    private Video.Info nvInfo;
+    private File nvPcm;
+    private long nvMarcos;
+    private int nvIntensidad = 1;
+    private long nvDesde = 0;
+    private boolean nvPreparando = false;
+    private String nvNombreSalida = "Video con menos ruido";
+
+    private void nvCargar(final Uri u, final String nombre, final Video.Info info,
+            final Runnable alTerminar, final Runnable atras) {
+        if (!info.audio) {
+            aviso("Este video no tiene sonido, así que no hay ruido que reducir.");
+            atras.run();
+            return;
+        }
+        final File pcm = cache("ruido_video.pcm");
+        leerSonido(u, info, pcm, () -> {
+            nvUri = u;
+            nvNombre = nombre;
+            nvInfo = info;
+            nvPcm = pcm;
+            nvMarcos = pcm.length() / Audio.BYTES_MARCO;
+            nvDesde = 0;
+            String base = sinExtension(nombre);
+            nvNombreSalida = base.isEmpty() ? "Video con menos ruido" : base + " con menos ruido";
+            alTerminar.run();
+        }, atras);
+    }
+
+    private void nvBloqueVideo(final Runnable refrescar) {
+        texto(nvUri == null ? "Todavía no elegiste el video." : textoVideo(nvNombre, nvInfo));
+        boton(nvUri == null ? "Elegir el video" : "Cambiar el video", () ->
+                elegirVideo((u, i) -> nvCargar(u, nombreDe(u), i, refrescar, refrescar), refrescar));
+    }
+
+    private void nvBloqueAjustes() {
+        texto("Funciona mejor con voz hablada y con ruidos parejos: ventilador, aire, zumbido o "
+                + "calle. No está pensada para música: puede dañarla.");
+        ciclo("Intensidad", RR_TXT, () -> nvIntensidad, v -> nvIntensidad = v);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar 10 segundos con menos ruido", () -> nvOir(estado, true));
+        boton("Escuchar esos mismos 10 segundos sin cambios", () -> nvOir(estado, false));
+        boton("Pasar a los siguientes 10 segundos", () -> {
+            detenerVista();
+            nvDesde += 10L * Audio.HZ;
+            if (nvDesde >= nvMarcos) nvDesde = 0;
+            estado.setText("La muestra empieza ahora en " + textoDuracion(nvDesde / Audio.HZ) + ".");
+        });
+        boton("Detener", () -> {
+            detenerVista();
+            estado.setText("Detenido.");
+        });
+    }
+
+    private void nvOir(final TextView estado, final boolean limpio) {
+        if (nvPreparando || nvPcm == null) return;
+        if (tts != null) tts.stop();
+        detenerVista();
+        final int id = pantallaId;
+        final File pcm = nvPcm;
+        final long desde = nvDesde;
+        final float intensidad = RR_VALORES[nvIntensidad];
+        nvPreparando = true;
+        estado.setText(limpio ? "Preparando la muestra." : "Escuchando sin cambios.");
+        new Thread(() -> {
+            short[] datos = null;
+            String falla = null;
+            try {
+                if (limpio) {
+                    // La red se acostumbra al ruido con los 2 segundos anteriores.
+                    long antes = Math.min(desde, 2L * Audio.HZ);
+                    File muestra = cache("ruido_video_muestra.pcm");
+                    LimpiarRuido.aArchivo(pcm, muestra, desde - antes, desde + 10L * Audio.HZ,
+                            intensidad, null, null);
+                    datos = Audio.tramo(muestra, antes, 10);
+                    muestra.delete();
+                } else {
+                    datos = Audio.tramo(pcm, desde, 10);
+                }
+            } catch (Throwable e) {
+                Registro.error("la muestra de reducción de ruido de un video", e);
+                falla = textoError(e);
+            }
+            final short[] d = datos;
+            final String f = falla;
+            runOnUiThread(() -> {
+                nvPreparando = false;
+                if (id != pantallaId) return;
+                if (f != null) {
+                    estado.setText("No pude preparar la muestra. " + f);
+                    return;
+                }
+                estado.setText(limpio ? "Escuchando con menos ruido." : "Escuchando sin cambios.");
+                reproducir(d, () -> {
+                    if (id == pantallaId) estado.setText("Terminó la muestra.");
+                });
+            });
+        }).start();
+    }
+
+    private void nvBloqueGuardar(final Runnable volverAqui) {
+        texto("Se guarda una copia nueva del video: el original no se cambia. La imagen no se vuelve "
+                + "a comprimir, así que conserva su calidad, y solo se cambia el sonido.");
+        final EditText nombre = campoNombre("Nombre del video", nvNombreSalida);
+        boton("Guardar una copia del video con menos ruido", () -> {
+            nvNombreSalida = nombre.getText().toString();
+            nvExportar(volverAqui);
+        });
+    }
+
+    private void nvExportar(final Runnable volverAqui) {
+        detenerVista();
+        final Uri video = nvUri;
+        final File pcm = nvPcm;
+        final long marcos = nvMarcos;
+        final int giro = nvInfo.giro;
+        final float intensidad = RR_VALORES[nvIntensidad];
+        final String nivel = RR_TXT[nvIntensidad];
+        final String nombre = nombreArchivo(nvNombreSalida, "Video con menos ruido") + ".mp4";
+        final File tmp = cache("nv_salida.mp4");
+        final File tmpPcm = cache("nv_audio.pcm");
+        final File m4a = cache("nv_audio.m4a");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Reduciendo el ruido del video",
+                "Estoy limpiando el sonido y guardando una copia del video. La imagen no se vuelve "
+                        + "a comprimir. Si es largo puede tardar varios minutos. Mantén la "
+                        + "aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmpPcm.delete();
+                        m4a.delete();
+                        tmp.delete();
+                        LimpiarRuido.aArchivo(pcm, tmpPcm, 0, marcos, intensidad,
+                                escalar(p, 0, 60), c);
+                        Audio.pcmAM4a(tmpPcm, m4a, escalar(p, 60, 70), c);
+                        tmpPcm.delete();
+                        VideoEdicion.copiar(this, video, m4a, false, giro, 0, Long.MAX_VALUE, 1.0,
+                                tmp, escalar(p, 70, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        tmp.delete();
+                        tmpPcm.delete();
+                        m4a.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre,
+                        " Se redujo el ruido con intensidad " + nivel + ". La imagen no se volvió a "
+                                + "comprimir, así que conserva su calidad.",
+                        "Probar otra intensidad con el mismo video",
+                        () -> empezar(this::nvPasoAjustes, this::nvManual)),
+                volverAqui);
+    }
+
+    private void nvInicio() {
+        nuevaPantalla("Reducir el ruido de fondo de un video", this::mostrarMenu);
+        String t = "Vamos a bajar el ruido de fondo del sonido de un video. Funciona mejor con voz "
+                + "hablada. Todo se hace en tu teléfono, sin internet, la imagen no se vuelve a "
+                + "comprimir y se guarda una copia nueva: tu video original no se cambia. Te guiaré "
+                + "en tres pasos: el video, la intensidad escuchando cómo queda, y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::nvPasoVideo);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void nvPasoVideo() {
+        nuevaPantalla("Paso 1: el video", this::nvInicio);
+        guia("Elige el video al que quieres bajarle el ruido.");
+        nvBloqueVideo(this::nvPasoVideo);
+        if (nvUri != null) boton("Siguiente: intensidad", this::nvPasoAjustes);
+        boton("Atrás", this::nvInicio);
+    }
+
+    private void nvPasoAjustes() {
+        nuevaPantalla("Paso 2: intensidad", this::nvPasoVideo);
+        guia("Elige la intensidad y escucha cómo queda.");
+        nvBloqueAjustes();
+        boton("Se oye bien, continuar", this::nvPasoGuardar);
+        boton("Atrás", this::nvPasoVideo);
+    }
+
+    private void nvPasoGuardar() {
+        nuevaPantalla("Paso 3: guardar", this::nvPasoAjustes);
+        guia("Último paso. Escribe el nombre y guarda una copia del video con menos ruido.");
+        nvBloqueGuardar(this::nvPasoGuardar);
+        boton("Atrás", this::nvPasoAjustes);
+    }
+
+    private void nvManual() {
+        nuevaPantalla("Reducir el ruido de un video, modo manual", this::mostrarMenu);
+        encabezado("Video");
+        nvBloqueVideo(this::nvManual);
+        if (nvUri != null && nvPcm != null && nvPcm.exists()) {
+            encabezado("Intensidad");
+            nvBloqueAjustes();
+            encabezado("Guardar");
+            nvBloqueGuardar(this::nvManual);
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // REVISAR UN VIDEO PARA INSTAGRAM Y FACEBOOK (versión 2.7, sugerencia de Fernando,
+    // de Argentina)
+    // =====================================================================
+
+    private Uri igUri;
+    private String igNombre;
+    private Video.Info igInfo;
+    private String igInicioTxt = "";
+    private String igMarcas = "";
+    private String igTextoPantalla = "";
+    private String igBordes = "";
+    private String igTitulo = "";
+    private String igDescripcion = "";
+    private String igEtiquetas = "";
+    private boolean igHayGemini = false;
+
+    private void igAbrir(Uri u, String nombre, Video.Info info) {
+        igUri = u;
+        igNombre = nombre;
+        igInfo = info;
+        igHayGemini = false;
+        igInicioTxt = "";
+        igMarcas = "";
+        igTextoPantalla = "";
+        igBordes = "";
+        igTitulo = "";
+        igDescripcion = "";
+        igEtiquetas = "";
+        igPantalla();
+    }
+
+    private void igInicio() {
+        nuevaPantalla("Revisar un video para Instagram y Facebook", this::mostrarMenu);
+        String t = "Revisamos si tu video cumple lo que Instagram y Facebook piden para poder "
+                + "recomendarlo a personas que no te siguen: duración, formato vertical, calidad, "
+                + "sonido y más. Si algo no cumple, te llevo a la herramienta que lo arregla. Ningún "
+                + "ajuste garantiza que lo recomienden.";
+        texto(t);
+        guia(t);
+        boton("Elegir el video", () -> elegirVideo((u, i) -> igAbrir(u, nombreDe(u), i),
+                this::igInicio));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void igManual() {
+        if (igUri != null) igPantalla();
+        else igInicio();
+    }
+
+    private void igPantalla() {
+        nuevaPantalla("Revisar para Instagram y Facebook", this::mostrarMenu);
+        final Uri u = igUri;
+        final String nombre = igNombre;
+        final Video.Info info = igInfo;
+        texto(textoVideo(nombre, info));
+        encabezado("Lo que la aplicación revisa sola");
+        // Medidas del video tal como se ve (con el giro aplicado).
+        final boolean girado = info.giro == 90 || info.giro == 270;
+        final int vw = girado ? info.alto : info.ancho;
+        final int vh = girado ? info.ancho : info.alto;
+        final StringBuilder resumen = new StringBuilder();
+
+        // Duración
+        if (info.seg > 180) {
+            String t = "Ojo. Dura " + textoDuracion(Math.round(info.seg)) + ". Instagram no recomienda "
+                    + "a personas nuevas los Reels de más de 3 minutos.";
+            texto(t);
+            resumen.append(t).append(' ');
+            boton("Dividirlo en partes", () -> dvAbrir(u, nombre, info));
+        } else if (info.seg < 3) {
+            String t = "Ojo. Dura menos de 3 segundos, y un Reel dura como mínimo 3.";
+            texto(t);
+            resumen.append(t).append(' ');
+        } else {
+            String t = "Bien. Dura " + textoDuracion(Math.round(info.seg)) + ", dentro de los 3 "
+                    + "minutos que Instagram admite para recomendar a personas nuevas.";
+            texto(t);
+            resumen.append(t).append(' ');
+        }
+
+        // Formato
+        if (vw > 0 && vh > 0) {
+            if (vh > vw) {
+                String t = "Bien. Es vertical, " + vw + " por " + vh + " píxeles. Instagram dice que "
+                        + "los Reels verticales, de formato 9 por 16, tienen más probabilidad de ser "
+                        + "recomendados.";
+                texto(t);
+                resumen.append(t).append(' ');
+            } else {
+                String t = "Ojo. Es " + (vw == vh ? "cuadrado" : "horizontal") + ", " + vw + " por "
+                        + vh + " píxeles. Instagram dice que los Reels verticales, de formato 9 por "
+                        + "16, tienen más probabilidad de ser recomendados. Al pasarlo a vertical, "
+                        + "elige la opción que llena la pantalla: recorta los lados, pero evita las "
+                        + "franjas, porque Instagram muestra menos los videos con bordes.";
+                texto(t);
+                resumen.append(t).append(' ');
+                boton("Pasarlo a vertical", () -> hvAbrir(u, nombre, info));
+            }
+            // Calidad de imagen
+            int corto = Math.min(vw, vh);
+            if (corto < 720) {
+                String t = "Ojo. La imagen es de baja resolución, el lado corto mide " + corto
+                        + " píxeles, y Instagram muestra menos los videos de baja resolución. Si "
+                        + "puedes, usa el video original, sin pasarlo por WhatsApp ni por otras "
+                        + "aplicaciones que lo reducen. Esta aplicación considera baja una imagen "
+                        + "de menos de 720 píxeles de lado corto.";
+                texto(t);
+                resumen.append(t).append(' ');
+            } else {
+                String t = "Bien. La resolución es suficiente, el lado corto mide " + corto
+                        + " píxeles.";
+                texto(t);
+                resumen.append(t).append(' ');
+            }
+        }
+
+        // Sonido
+        if (info.audio) {
+            String t = "Bien. Tiene sonido.";
+            texto(t);
+            resumen.append(t).append(' ');
+        } else {
+            String t = "Ojo. No tiene sonido, y Instagram muestra menos los videos sin audio.";
+            texto(t);
+            resumen.append(t).append(' ');
+            boton("Agregarle un audio", () -> {
+                avUsarVideo(u, nombre, info);
+                aviso("Video elegido: " + nombre);
+                empezar(this::avPasoAudio, this::avManual);
+            });
+        }
+        guia("Revisión lista. " + resumen);
+
+        encabezado("Lo que debes cuidar tú");
+        texto("Contenido original. Instagram y Facebook dan prioridad a lo que tú grabaste o "
+                + "creaste. Si usas clips de otras personas, deben llevar algo nuevo tuyo, como "
+                + "información o análisis. Los videos que son casi copia de otro, con cambios "
+                + "menores como un borde, subtítulos o un crédito, se recomiendan menos.");
+        texto("Sin marcas de agua de otras aplicaciones, como TikTok o CapCut.");
+        texto("Los primeros 3 segundos. Es donde la gente decide si sigue viendo: pon ahí lo más "
+                + "interesante, y evita las introducciones largas.");
+        texto("Antes de publicar en Instagram, abre Estado de la cuenta en la configuración: ahí "
+                + "dice si tu cuenta o tu video pueden recomendarse.");
+
+        encabezado("Revisión con Gemini");
+        if (!igHayGemini) {
+            texto("Gemini mira el video y te dice cómo es el inicio, si se ven marcas de agua, "
+                    + "mucho texto o bordes, y propone un título, una descripción y etiquetas. Se "
+                    + "envía el video a Google con tu clave, igual que al describirlo: no lo uses "
+                    + "con videos privados. Puede equivocarse.");
+        } else {
+            texto("Primeros 3 segundos: " + igInicioTxt);
+            texto("Marcas de agua: " + igMarcas);
+            texto("Texto en pantalla: " + igTextoPantalla);
+            texto("Bordes: " + igBordes);
+            encabezado("Texto para publicar");
+            texto("Título: " + igTitulo);
+            texto("Descripción: " + igDescripcion);
+            texto("Etiquetas: " + igEtiquetas);
+            final String publicable = igTitulo + "\n\n" + igDescripcion + "\n\n" + igEtiquetas;
+            boton("Copiar el texto para publicar", () -> copiarTexto("Texto para publicar", publicable));
+            boton("Compartir el texto para publicar", () -> compartirTexto(publicable));
+        }
+        claveBloque(this::igPantalla);
+        boton(igHayGemini ? "Revisar otra vez con Gemini" : "Revisar con Gemini", () ->
+                conClave(this::igGemini, this::igPantalla));
+        boton("Reproducir el video", () -> abrirArchivo(u, "video/*"));
+        boton("Elegir otro video", () -> elegirVideo((v, i) -> igAbrir(v, nombreDe(v), i),
+                this::igPantalla));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void igGemini() {
+        final String clave = claveGemini();
+        final Uri video = igUri;
+        final int idioma = prefs.getInt("desc_idioma", 0);
+        // Si el video ya se describió, Gemini ya lo tiene y no hace falta volver a enviarlo.
+        final JSONArray previo = dxUri != null && dxUri.equals(video) && dxContenidos.length() > 0
+                ? dxContenidos : null;
+        String tipo = null;
+        try {
+            tipo = getContentResolver().getType(video);
+        } catch (Exception ignorada) {
+            // se usa MP4
+        }
+        final String mime = tipo != null && tipo.startsWith("video/") ? tipo : "video/mp4";
+        final String[] r = new String[1];
+        trabajar("Revisando el video para Instagram y Facebook",
+                "Primero envío el video a Google, si hace falta, y después Gemini lo mira. Puede "
+                        + "tardar varios minutos. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    JSONObject subido = previo == null
+                            ? Gemini.subirVideo(this, video, mime, clave, p, c) : null;
+                    r[0] = Gemini.revisarParaRedes(clave, Gemini.orden(clave, false), subido,
+                            previo, idioma, c);
+                    p.porcentaje(100);
+                },
+                () -> igLeer(r[0]), this::igPantalla);
+    }
+
+    private void igLeer(String respuesta) {
+        try {
+            int a = respuesta.indexOf('{');
+            int b = respuesta.lastIndexOf('}');
+            JSONObject j = new JSONObject(respuesta.substring(a, b + 1));
+            igInicioTxt = j.optString("inicio", "").trim();
+            igMarcas = j.optString("marcas", "").trim();
+            igTextoPantalla = j.optString("texto", "").trim();
+            igBordes = j.optString("bordes", "").trim();
+            igTitulo = j.optString("titulo", "").trim();
+            igDescripcion = j.optString("descripcion", "").trim();
+            JSONArray et = j.optJSONArray("etiquetas");
+            StringBuilder sb = new StringBuilder();
+            if (et != null) {
+                for (int i = 0; i < et.length(); i++) {
+                    String e = et.optString(i, "").trim();
+                    if (e.isEmpty()) continue;
+                    if (!e.startsWith("#")) e = "#" + e.replace(" ", "");
+                    if (sb.length() > 0) sb.append(' ');
+                    sb.append(e);
+                }
+            } else {
+                sb.append(j.optString("etiquetas", "").trim());
+            }
+            igEtiquetas = sb.toString();
+            igHayGemini = !igInicioTxt.isEmpty() || !igTitulo.isEmpty();
+        } catch (Exception e) {
+            igHayGemini = false;
+            aviso("No pude entender la respuesta de Gemini. Inténtalo de nuevo.");
+        }
+        focoTitulo = null;
+        igPantalla();
     }
 }

@@ -826,6 +826,16 @@ final class FotoEnVideo {
 
         /** El cuadro que se guarda en ese tramo. */
         Cuadro pintar(int tramo, Cuadro base);
+
+        /** Versión 2.7: un cuadro fijo que se muestra después del último cuadro del video. */
+        default Cuadro cuadroFinal() {
+            return null;
+        }
+
+        /** Versión 2.7: cuánto dura ese cuadro final, en microsegundos. */
+        default long extraFinalUs() {
+            return 0;
+        }
     }
 
     /** Prepara el pintor cuando ya se sabe el tamaño en que se guardará el video. */
@@ -868,6 +878,45 @@ final class FotoEnVideo {
                 @Override
                 public Cuadro pintar(int tramo, Cuadro base) {
                     return encima ? superpuesta.sobre(base, trabajo, w, h) : cuadroFoto;
+                }
+            };
+        }, temporal, prog, can);
+    }
+
+    /**
+     * Versión 2.7 (sugerencia de Ralbert, de Colombia): escribe en temporal el video completo y,
+     * después de su último cuadro, la foto fija durante segFinal segundos. No escribe el sonido.
+     */
+    static void imagenAlFinal(Context c, Uri video, Video.Info info, Uri foto, Ajuste ajuste,
+            double segFinal, File temporal, Audio.Progreso prog, Audio.Cancelado can)
+            throws Exception {
+        final long extraUs = Math.round(segFinal * 1000000);
+        recodificar(c, video, info, new long[0], (w, h) -> {
+            boolean acostado = acostado(info.giro);
+            Bitmap visto = componer(c, foto, ajuste, acostado ? h : w, acostado ? w : h);
+            Bitmap dentro = girar(visto, (360 - info.giro) % 360);
+            final Cuadro cuadroFoto = new Cuadro(w, h);
+            Video.aYuv(dentro, w, h, new int[w * h], cuadroFoto.y, cuadroFoto.u, cuadroFoto.v);
+            dentro.recycle();
+            return new Pintor() {
+                @Override
+                public int tramo(long pts) {
+                    return -1;
+                }
+
+                @Override
+                public Cuadro pintar(int tramo, Cuadro base) {
+                    return base;
+                }
+
+                @Override
+                public Cuadro cuadroFinal() {
+                    return cuadroFoto;
+                }
+
+                @Override
+                public long extraFinalUs() {
+                    return extraUs;
                 }
             };
         }, temporal, prog, can);
@@ -1211,6 +1260,18 @@ final class FotoEnVideo {
             for (long borde : bordes) {
                 if (antes < borde && borde < durUs && pintor.tramo(borde) >= 0) {
                     s.poner(pintor.pintar(pintor.tramo(borde), anterior), borde, can);
+                    conFoto++;
+                }
+            }
+            // Versión 2.7: una imagen fija al final del video, a diez cuadros por segundo.
+            final Cuadro cuadroFinal = pintor.cuadroFinal();
+            final long extraFinal = pintor.extraFinalUs();
+            if (cuadroFinal != null && extraFinal > 0) {
+                final long inicioFinal = Math.max(durUs, antes + 1000);
+                final long paso = 100000;
+                for (long t1 = inicioFinal; t1 < inicioFinal + extraFinal; t1 += paso) {
+                    if (can != null && can.si()) throw new Audio.Cancelacion();
+                    s.poner(cuadroFinal, t1, can);
                     conFoto++;
                 }
             }

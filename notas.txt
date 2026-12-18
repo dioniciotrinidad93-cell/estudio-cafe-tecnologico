@@ -1,1 +1,1 @@
-Versión 2.6: reproductor de audio y video, convertir audios y guardar en MP3, reducir el ruido de fondo e importar efectos compartiendo un ZIP.
+Versión 2.7: eliminar el audio o video recién guardado, poner una imagen al final de un video, reducir el ruido de un video y revisar un video para Instagram y Facebook.

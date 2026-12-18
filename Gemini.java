@@ -590,6 +590,41 @@ final class Gemini {
         return generarContenidos(clave, modelos, copia, 300, can);
     }
 
+    /**
+     * Versión 2.7 (sugerencia de Fernando, de Argentina): revisa el video pensando en Instagram y
+     * Facebook y propone un título, una descripción y etiquetas. Responde con un objeto JSON.
+     */
+    static String revisarParaRedes(String clave, String[] modelos, JSONObject videoSubido,
+            JSONArray contenidos, int idioma, Audio.Cancelado can) throws Exception {
+        String p = "Ahora actúa como asesor de contenido para Reels de Instagram y de Facebook, "
+                + "para una persona ciega que no puede ver el video. Revisa el video de esta "
+                + "conversación y responde solo con lo que realmente se ve y se oye: no inventes. "
+                + "Responde solo con un objeto JSON, sin texto alrededor, con estas claves, todas "
+                + "en " + lenguaDe(idioma) + ": \"inicio\": una o dos frases que digan qué pasa "
+                + "en los primeros 3 segundos y si enganchan a quien lo ve (qué se ve y qué se "
+                + "oye), con una mejora concreta si hace falta; \"marcas\": si se ve una marca de "
+                + "agua o el logotipo de otra aplicación (por ejemplo TikTok o CapCut), dónde, o "
+                + "\"No se ve ninguna\"; \"texto\": si hay mucho texto en pantalla que ocupe "
+                + "buena parte del video, o \"Poco o ningún texto\"; \"bordes\": si el video "
+                + "tiene franjas o bordes negros o de color alrededor, o \"Sin bordes\"; "
+                + "\"titulo\": un título corto y atractivo que describa de verdad el video; "
+                + "\"descripcion\": una descripción de una a tres frases para publicar; "
+                + "\"etiquetas\": una lista de 3 a 6 etiquetas con # que tengan que ver con el "
+                + "video. No identifiques a nadie por su rostro.";
+        if (videoSubido != null) {
+            // El video todavía no está en la conversación: va junto con el pedido.
+            JSONArray partes = new JSONArray();
+            partes.put(videoSubido);
+            partes.put(texto(p));
+            return generarContenidos(clave, modelos,
+                    new JSONArray().put(turno("user", partes)), 300, can);
+        }
+        JSONObject turnoPedido = turno("user", new JSONArray().put(texto(p)));
+        JSONArray copia = new JSONArray(contenidos.toString());
+        copia.put(turnoPedido);
+        return generarContenidos(clave, modelos, copia, 300, can);
+    }
+
     // ---------- Conversar sobre una imagen ----------
 
     /**
