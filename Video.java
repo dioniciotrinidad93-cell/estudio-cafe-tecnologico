@@ -48,10 +48,65 @@ final class Video {
     static final double ZOOM_MAX = 0.2;
 
     static final String[] NOMBRES_ZOOM = {
-        "Sin zoom",
+        "Sin zoom ni movimiento",
         "Acercar suavemente hacia el centro",
-        "Alejar suavemente desde el centro"
+        "Alejar suavemente desde el centro",
+        "Deslizar la imagen hacia la izquierda",
+        "Deslizar la imagen hacia la derecha",
+        "Deslizar la imagen hacia arriba",
+        "Deslizar la imagen hacia abajo"
     };
+
+    /** Versión 2.8: el mayor número de movimiento que acepta una imagen (ver NOMBRES_ZOOM). */
+    static final int ZOOM_ULTIMO = 6;
+
+    /** Frase corta para decir cómo se mueve una imagen, o cadena vacía si no se mueve. */
+    static String textoMovimiento(int zoom) {
+        switch (zoom) {
+            case 1:
+                return " Zoom: acercar.";
+            case 2:
+                return " Zoom: alejar.";
+            case 3:
+                return " Movimiento: se desliza hacia la izquierda.";
+            case 4:
+                return " Movimiento: se desliza hacia la derecha.";
+            case 5:
+                return " Movimiento: se desliza hacia arriba.";
+            case 6:
+                return " Movimiento: se desliza hacia abajo.";
+            default:
+                return "";
+        }
+    }
+
+    /**
+     * Versión 2.8 (imágenes con movimiento, sugerencia de Ednita Castillo, de Venezuela). Para un
+     * movimiento y un avance t de 0 a 1 devuelve {zoom, desvío horizontal, desvío vertical}. Los
+     * desvíos van de -1 a 1 y son la parte que se usa del margen que deja el zoom fijo. Los
+     * deslizamientos agrandan la imagen un poco y la pasean de un borde al otro, para que nunca
+     * se vea un hueco.
+     */
+    static float[] movimiento(int zoom, double t) {
+        double s = t * t * (3 - 2 * t);
+        float desvio = (float) (1 - 2 * s); // de 1 a -1
+        switch (zoom) {
+            case 1:
+                return new float[] {(float) (1 + ZOOM_MAX * s), 0f, 0f};
+            case 2:
+                return new float[] {(float) (1 + ZOOM_MAX * (1 - s)), 0f, 0f};
+            case 3:
+                return new float[] {(float) (1 + ZOOM_MAX), desvio, 0f};
+            case 4:
+                return new float[] {(float) (1 + ZOOM_MAX), -desvio, 0f};
+            case 5:
+                return new float[] {(float) (1 + ZOOM_MAX), 0f, desvio};
+            case 6:
+                return new float[] {(float) (1 + ZOOM_MAX), 0f, -desvio};
+            default:
+                return new float[] {1f, 0f, 0f};
+        }
+    }
 
     /** Modos de procesamiento: el ligero y el muy ligero bajan el tamaño y los cuadros por segundo. */
     static final String[] NOMBRES_LIGERO = {
@@ -734,6 +789,13 @@ final class Video {
     /** Dibuja el cuadro: el fondo, la imagen aumentada z veces desde el centro y el texto encima. */
     private static void dibujarPrimerPlano(Bitmap src, Bitmap fondo, Bitmap dest, int w, int h,
             int modo, float z, Rotulo rot, AnimTexto an, ColorFilter cf, Bitmap vig) {
+        dibujarPrimerPlano(src, fondo, dest, w, h, modo, z, 0f, 0f, rot, an, cf, vig);
+    }
+
+    /** Igual, y además desvía la imagen: dx y dy van de -1 a 1 (ver movimiento). */
+    private static void dibujarPrimerPlano(Bitmap src, Bitmap fondo, Bitmap dest, int w, int h,
+            int modo, float z, float dx, float dy, Rotulo rot, AnimTexto an, ColorFilter cf,
+            Bitmap vig) {
         Canvas cv = new Canvas(dest);
         Paint pt = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         cv.drawBitmap(fondo, 0, 0, null);
@@ -743,9 +805,12 @@ final class Video {
                 : Math.min((float) w / sw, (float) h / sh);
         float dw = sw * s * z;
         float dh = sh * s * z;
+        // El margen que deja el zoom a cada lado es lo que se puede deslizar sin mostrar huecos.
+        float ox = dx * (dw - sw * s) / 2;
+        float oy = dy * (dh - sh * s) / 2;
         pt.setColorFilter(cf);
-        cv.drawBitmap(src, null, new RectF((w - dw) / 2, (h - dh) / 2, (w + dw) / 2,
-                (h + dh) / 2), pt);
+        cv.drawBitmap(src, null, new RectF((w - dw) / 2 + ox, (h - dh) / 2 + oy,
+                (w + dw) / 2 + ox, (h + dh) / 2 + oy), pt);
         if (vig != null) cv.drawBitmap(vig, 0, 0, null);
         if (rot == null) return;
         rot.dibujar(an == null ? -1 : an.letras);
@@ -1151,10 +1216,10 @@ final class Video {
                 }
                 if (nTr > 0) {
                     // La imagen que sale, tal como quedó en su último cuadro.
-                    float zFin = prevZoom == 1 ? (float) (1 + ZOOM_MAX) : 1f;
+                    float[] mFin = movimiento(prevZoom, 1.0);
                     animar(prevIm, prevCuantos - 1, prevCuantos, fps, prevRot, an);
-                    dibujarPrimerPlano(prevSrc, prevFondo, saliente, w, h, encuadre, zFin, prevRot,
-                            an, cf, vig);
+                    dibujarPrimerPlano(prevSrc, prevFondo, saliente, w, h, encuadre, mFin[0],
+                            mFin[1], mFin[2], prevRot, an, cf, vig);
                 }
                 final long[] ventAnim = cuadrosAnimTexto(im, rot, cuantos, fps);
                 final long inicioSalida = ventAnim[1] > 0 ? fin - ventAnim[1] : Long.MAX_VALUE;
@@ -1170,17 +1235,15 @@ final class Video {
                         final boolean enFlash = rel < nFlash;
                         if (zoomea || animaTexto || enTrans || enFlash) {
                             baseLista = false;
-                            float z = 1f;
+                            float[] mov = {1f, 0f, 0f};
                             if (zoomea) {
                                 double t = cuantos <= 1 ? 0
                                         : (cuadroActual - ini) / (double) (cuantos - 1);
-                                double s = t * t * (3 - 2 * t);
-                                z = (float) (im.zoom == 1 ? 1 + ZOOM_MAX * s
-                                        : 1 + ZOOM_MAX * (1 - s));
+                                mov = movimiento(im.zoom, t);
                             }
                             animar(im, rel, cuantos, fps, rot, an);
-                            dibujarPrimerPlano(src, fondo, cuadro, w, h, encuadre, z, rot, an, cf,
-                                    vig);
+                            dibujarPrimerPlano(src, fondo, cuadro, w, h, encuadre, mov[0], mov[1],
+                                    mov[2], rot, an, cf, vig);
                             Bitmap listo = cuadro;
                             if (enTrans) {
                                 mezclarTransicion(transVis, (rel + 1f) / (nTr + 1f), cuadro,

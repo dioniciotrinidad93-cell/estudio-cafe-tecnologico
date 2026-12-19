@@ -205,6 +205,26 @@ public class MainActivity extends Activity {
     /** Volumen del audio del video con imágenes, en por ciento del original (versión 1.9). */
     private int vdVolPct = 100;
     private int vdZoomGlobal = 0;
+    /** Versión 2.8: el movimiento de cada imagen, en orden, cuando se elige "Variado". */
+    private static final int[] VD_VARIADO = {1, 3, 2, 4, 5, 6};
+
+    /** El movimiento (ver Video.NOMBRES_ZOOM) que le toca a la imagen i según la opción global. */
+    private static int vdZoomDe(int global, int i) {
+        switch (global) {
+            case 1:
+                return 1;
+            case 2:
+                return 2;
+            case 3:
+                return i % 2 == 0 ? 1 : 2;
+            case 4:
+                return i % 2 == 0 ? 3 : 4;
+            case 5:
+                return VD_VARIADO[i % VD_VARIADO.length];
+            default:
+                return 0;
+        }
+    }
     private String vdProyecto = "";
 
     // Estado de la transcripción
@@ -1404,6 +1424,9 @@ public class MainActivity extends Activity {
         boton("Poner una foto en un tramo de un video", () -> entrar(this::fvInicio, this::fvManual));
         boton("Describir un video y hacerle preguntas", () -> entrar(this::dxInicio, this::dxManual));
         boton("Dividir un video en partes", () -> entrar(this::dvInicio, this::dvManual));
+        boton("Duplicar un fragmento de un video", () -> entrar(this::dqInicio, this::dqManual));
+        boton("Cambiar el fondo detrás de la persona en un video", () ->
+                entrar(this::fdvInicio, this::fdvManual));
         boton("Pasar un video horizontal a vertical", () -> entrar(this::hvInicio, this::hvManual));
         boton("Poner texto sobre un video", () -> entrar(this::txInicio, this::txManual));
         boton("Subtítulos automáticos para un video", () -> entrar(this::sbInicio, this::sbManual));
@@ -1430,6 +1453,8 @@ public class MainActivity extends Activity {
         boton("Unir videos del teléfono", () -> entrar(this::uvInicio, this::uvManual));
         boton("Cambiar la voz de un audio con efectos y ecualizador", () ->
                 entrar(this::vzInicio, this::vzManual));
+        boton("Taller de audio: varios cambios seguidos a un audio", () ->
+                entrar(this::tlInicio, this::tlInicio));
         boton("Recortar un audio", () -> entrar(this::rcInicio, this::rcManual));
         boton("Insertar pausas en un audio", () -> entrar(this::ipInicio, this::ipManual));
         boton("Unir audios en uno solo", () -> entrar(this::uaInicio, this::uaManual));
@@ -2668,8 +2693,7 @@ public class MainActivity extends Activity {
             } else if (vdSyncValida()) {
                 t += " Empieza en " + vdMomento(i == 0 ? 0 : vdCambios.get(i - 1)) + ".";
             }
-            if (im.zoom == 1) t += " Zoom: acercar.";
-            else if (im.zoom == 2) t += " Zoom: alejar.";
+            t += Video.textoMovimiento(im.zoom);
             if (im.descripcion != null && !im.descripcion.isEmpty()) t += " Tiene descripción.";
             if (im.rotulo != null && !im.rotulo.trim().isEmpty()) t += " Tiene texto.";
             String av = im.aviso();
@@ -3114,17 +3138,20 @@ public class MainActivity extends Activity {
     }
 
     private void vdBloqueEfectos(final Runnable refrescar) {
-        encabezado("Zoom");
-        texto("El zoom acerca o aleja suavemente la imagen hacia el centro mientras dura. Se crea "
-                + "con la mejor calidad posible, así que el video tarda bastante más en exportarse. "
-                + "También puedes poner el zoom a una sola imagen: tócala en la lista de imágenes.");
-        ciclo("Zoom en todas las imágenes", new String[] {"Sin zoom en ninguna",
-                "Acercar en todas", "Alejar en todas", "Alternar: acercar, alejar, acercar..."},
+        encabezado("Zoom y movimiento");
+        texto("El zoom acerca o aleja suavemente la imagen hacia el centro mientras dura. El "
+                + "deslizamiento la pasea de un lado a otro, o de arriba abajo, mientras se ve. Se "
+                + "crea con la mejor calidad posible, así que el video tarda bastante más en "
+                + "exportarse. También puedes dar un movimiento a una sola imagen: tócala en la "
+                + "lista de imágenes.");
+        ciclo("Movimiento en todas las imágenes", new String[] {"Ninguno",
+                "Acercar en todas", "Alejar en todas", "Alternar: acercar, alejar, acercar...",
+                "Deslizar alternando izquierda y derecha",
+                "Variado: cada imagen con un movimiento distinto"},
                 () -> vdZoomGlobal, v -> {
                     vdZoomGlobal = v;
                     for (int i = 0; i < vdImagenes.size(); i++) {
-                        vdImagenes.get(i).zoom = v == 0 ? 0 : (v == 1 ? 1 : (v == 2 ? 2
-                                : (i % 2 == 0 ? 1 : 2)));
+                        vdImagenes.get(i).zoom = vdZoomDe(v, i);
                     }
                 });
         if (!vdSinAudio) vdBloqueSonidoTransicion(refrescar);
@@ -8244,7 +8271,7 @@ public class MainActivity extends Activity {
                 im.alto = o.optInt("alto", 0);
                 im.nitidez = o.optDouble("nitidez", -1);
                 im.seg = entre(o.optInt("seg", 0), 0, 3600);
-                im.zoom = entre(o.optInt("zoom", 0), 0, 2);
+                im.zoom = entre(o.optInt("zoom", 0), 0, Video.ZOOM_ULTIMO);
                 im.descripcion = o.optString("descripcion", "");
                 im.rotulo = o.optString("rotulo", "");
                 im.rotuloPos = entre(o.optInt("rotuloPos", 2), 0, 2);
@@ -8274,7 +8301,7 @@ public class MainActivity extends Activity {
             vdTransTipo = entre(j.optInt("transTipo", 0), 0, Audio.NOMBRES_TRANSICION.length - 1);
             vdTransVol = entre(j.optInt("transVol", 40), 10, 100);
             vdVolPct = entre(j.optInt("volAudio", 100), 10, 400);
-            vdZoomGlobal = entre(j.optInt("zoomGlobal", 0), 0, 3);
+            vdZoomGlobal = entre(j.optInt("zoomGlobal", 0), 0, 5);
             vdFlash = entre(j.optInt("flash", 0), 0, Video.NOMBRES_FLASH.length - 1);
             vdTransVis = entre(j.optInt("transVis", 0), 0,
                     Video.NOMBRES_TRANSICION_VISUAL.length - 1);
@@ -8333,8 +8360,7 @@ public class MainActivity extends Activity {
             if (r.length() > 60) r = r.substring(0, 60) + "...";
             t.append(" Texto: ").append(r).append(".");
         }
-        if (im.zoom == 1) t.append(" Zoom: acercar.");
-        else if (im.zoom == 2) t.append(" Zoom: alejar.");
+        t.append(Video.textoMovimiento(im.zoom));
         if (vdPersonal) {
             int s = vdSegDe(i);
             t.append(" Dura ").append(s).append(s == 1 ? " segundo." : " segundos.");
@@ -10811,6 +10837,11 @@ public class MainActivity extends Activity {
     }
 
     private void rvBloqueTramo(final Runnable refrescar) {
+        rvBloqueTramo(refrescar, false);
+    }
+
+    /** Igual; con paraDuplicar (versión 2.8) se quita lo que solo sirve para eliminar un tramo. */
+    private void rvBloqueTramo(final Runnable refrescar, final boolean paraDuplicar) {
         rvCampoIni = null;
         if (!rvEscribir) {
             final Marcas m = rvMarcas;
@@ -10830,10 +10861,12 @@ public class MainActivity extends Activity {
                 rvUsarMarcas();
                 rvConPunto(estado, r -> estado.setText(rvTextoPunto(r)));
             });
-            boton("Escuchar cómo queda si elimino la selección", () -> {
-                detenerEscucha();
-                escucharEmpalme(rvPcm, m.desde(), m.hasta(), estado);
-            });
+            if (!paraDuplicar) {
+                boton("Escuchar cómo queda si elimino la selección", () -> {
+                    detenerEscucha();
+                    escucharEmpalme(rvPcm, m.desde(), m.hasta(), estado);
+                });
+            }
             boton("Prefiero escribir los tiempos", () -> {
                 rvUsarMarcas();
                 rvEscribir = true;
@@ -11147,6 +11180,878 @@ public class MainActivity extends Activity {
             rvBloqueTramo(this::rvManual);
             encabezado("Guardar");
             rvBloqueGuardar(this::rvManual);
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // TALLER DE AUDIO: SEGUIR EDITANDO SIN HACER COPIAS (versión 2.8, sugerencia de DJ Cobra,
+    // de Bolivia)
+    // =====================================================================
+
+    private static final int PEDIDO_TALLER = 28;
+    private static final int TL_MUESTRA_SEG = 15;
+    private static final double[] TL_DB = {-9, -6, -3, 3, 6, 9, 12};
+    private static final String[] TL_DB_TXT = {"bajar 9 decibelios", "bajar 6 decibelios",
+        "bajar 3 decibelios", "subir 3 decibelios", "subir 6 decibelios, el doble de fuerte",
+        "subir 9 decibelios", "subir 12 decibelios"};
+    private static final double[] TL_VEL = {0.75, 0.9, 1.1, 1.25, 1.5, 2.0};
+    private static final String[] TL_VEL_TXT = {"más lento, a 0,75", "un poco más lento, a 0,9",
+        "un poco más rápido, a 1,1", "más rápido, a 1,25", "bastante más rápido, a 1,5",
+        "el doble de rápido"};
+    private static final double[] TL_TONO = {-6, -4, -2, -1, 1, 2, 4, 6};
+    private static final String[] TL_TONO_TXT = {"6 semitonos más grave", "4 semitonos más grave",
+        "2 semitonos más grave", "1 semitono más grave", "1 semitono más agudo",
+        "2 semitonos más agudo", "4 semitonos más agudo", "6 semitonos más agudo"};
+    private static final int[] TL_DESV = {0, 1, 2, 3, 5, 10};
+    private static final String[] TL_DESV_TXT = {"sin desvanecer", "1 segundo", "2 segundos",
+        "3 segundos", "5 segundos", "10 segundos"};
+
+    private String tlNombre = "";
+    private File tlOrig;
+    private File tlAct;
+    private File tlAnt; // el audio justo antes del último cambio; sirve para deshacerlo
+    private final List<String> tlCambios = new ArrayList<>();
+    private String tlUltimoCambio = "";
+    private String tlAviso = "";
+    private int tlDb = 4;
+    private int tlVelOp = 3;
+    private int tlTonoOp = 4;
+    private int tlDesvIni = 0;
+    private int tlDesvFin = 2;
+    private int tlRuidoOp = 1;
+    private int tlSqMin = 1;
+    private int tlSqDejar = 1;
+    private int tlSqSens = 1;
+    private int tlFormato = 0;
+    private String tlNombreSalida = "";
+    private Marcas tlMarcas;
+
+    private long tlMarcos() {
+        return tlAct == null ? 0 : tlAct.length() / Audio.BYTES_MARCO;
+    }
+
+    /** Un nombre de archivo de trabajo que no esté en uso como original, actual ni anterior. */
+    private File tlLibre() {
+        String[] nombres = {"taller_a.pcm", "taller_b.pcm", "taller_c.pcm"};
+        for (String n : nombres) {
+            File f = cache(n);
+            if (!f.equals(tlAct) && !f.equals(tlAnt) && !f.equals(tlOrig)) return f;
+        }
+        return cache("taller_d.pcm");
+    }
+
+    private void tlBorrar(File f) {
+        if (f != null && !f.equals(tlOrig) && !f.equals(tlAct) && !f.equals(tlAnt)) f.delete();
+    }
+
+    private void tlInicio() {
+        nuevaPantalla("Taller de audio", this::mostrarMenu);
+        if (tlAct != null && tlAct.exists()) {
+            tlPantalla();
+            return;
+        }
+        String t = "El taller te deja aplicar varios cambios seguidos a un mismo audio, por ejemplo "
+                + "recortar, quitar silencios, limpiar el ruido, subir el volumen y desvanecer el "
+                + "final, sin guardar una copia después de cada uno. Eliges el audio una sola vez, "
+                + "vas aplicando cambios en el orden que quieras, y guardas un solo archivo al "
+                + "final. Puedes deshacer el último cambio o volver al audio original.";
+        texto(t);
+        guia(t);
+        boton("Elegir el audio", () -> elegirArchivo(PEDIDO_TALLER, "audio/*", false, uris ->
+                tlCargar(uris.get(0), nombreDe(uris.get(0)))));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void tlCargar(final Uri u, final String nombre) {
+        final File original = cache("taller_orig.pcm");
+        prepararAudio(u, nombre, original, marcos -> {
+            if (tlAct != null && !tlAct.equals(tlOrig)) tlAct.delete();
+            if (tlAnt != null && !tlAnt.equals(tlOrig)) tlAnt.delete();
+            tlOrig = original;
+            tlAct = original;
+            tlAnt = null;
+            tlCambios.clear();
+            tlUltimoCambio = "";
+            tlAviso = "";
+            tlNombre = nombre;
+            String base = sinExtension(nombre);
+            tlNombreSalida = base.isEmpty() ? "Audio editado" : base + " editado";
+            tlPantalla();
+        }, this::tlInicio);
+    }
+
+    /** La pantalla central del taller: lo que llevas hecho y todos los cambios posibles. */
+    private void tlPantalla() {
+        nuevaPantalla("Taller de audio", this::mostrarMenu);
+        final StringBuilder t = new StringBuilder("Audio: " + tlNombre + ". Ahora dura "
+                + duracion(tlMarcos()) + ".");
+        if (tlCambios.isEmpty()) {
+            t.append(" Todavía no le aplicaste ningún cambio.");
+        } else {
+            t.append(" Cambios aplicados, en orden: ");
+            for (int i = 0; i < tlCambios.size(); i++) {
+                t.append(i + 1).append(", ").append(tlCambios.get(i)).append(". ");
+            }
+        }
+        if (!tlAviso.isEmpty()) t.append(" ").append(tlAviso);
+        final TextView resumen = texto(t.toString());
+        resumen.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        guia(t.toString());
+        encabezado("Aplicar un cambio");
+        boton("Recortar: conservar o quitar un fragmento", this::tlRecorte);
+        boton("Quitar los silencios largos", this::tlSilencios);
+        boton("Reducir el ruido de fondo", this::tlRuido);
+        boton("Cambiar el volumen", this::tlVolumen);
+        boton("Cambiar la velocidad, conservando el tono", this::tlVelocidad);
+        boton("Cambiar el tono", this::tlTono);
+        boton("Desvanecer el inicio y el final", this::tlDesvanecer);
+        encabezado("Escuchar y guardar");
+        boton("Escuchar cómo va el audio", this::tlEscucharAvance);
+        if (tlAnt != null) {
+            boton("Deshacer el último cambio: " + tlUltimoCambio, () -> {
+                File quitar = tlAct;
+                tlAct = tlAnt;
+                tlAnt = null;
+                tlBorrar(quitar);
+                if (!tlCambios.isEmpty()) tlCambios.remove(tlCambios.size() - 1);
+                tlUltimoCambio = "";
+                tlAviso = "Deshice el último cambio.";
+                tlPantalla();
+            });
+        }
+        if (!tlCambios.isEmpty()) {
+            boton("Volver al audio original, sin ningún cambio", () ->
+                    new AlertDialog.Builder(this)
+                            .setTitle("¿Volver al audio original?")
+                            .setMessage("Se pierden los " + tlCambios.size() + " cambios aplicados.")
+                            .setPositiveButton("Volver al original", (d, c) -> {
+                                if (tlAct != null && !tlAct.equals(tlOrig)) tlAct.delete();
+                                if (tlAnt != null && !tlAnt.equals(tlOrig)) tlAnt.delete();
+                                tlAct = tlOrig;
+                                tlAnt = null;
+                                tlCambios.clear();
+                                tlUltimoCambio = "";
+                                tlAviso = "Volví al audio original.";
+                                tlPantalla();
+                            })
+                            .setNegativeButton("Cancelar", null)
+                            .show());
+        }
+        boton("Guardar el audio", this::tlGuardar);
+        boton("Elegir otro audio", () -> elegirArchivo(PEDIDO_TALLER, "audio/*", false, uris ->
+                tlCargar(uris.get(0), nombreDe(uris.get(0)))));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void tlEscucharAvance() {
+        nuevaPantalla("Escuchar el audio del taller", this::tlPantalla);
+        final TextView estado = texto("Toca Escuchar para oír cómo va. Se escuchan los primeros "
+                + "30 segundos.");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar", () -> escucharPcm(tlAct, 0, 30, estado, "Escuchando.",
+                "Terminó la muestra."));
+        boton("Detener", () -> {
+            detenerVista();
+            estado.setText("Detenido.");
+        });
+        boton("Atrás", () -> {
+            detenerVista();
+            tlPantalla();
+        });
+    }
+
+    /** Una de las operaciones que se aplican a un audio de trabajo: entrada, salida. */
+    private interface TlOperacion {
+        void hacer(File entrada, File salida, Audio.Progreso p, Audio.Cancelado c) throws Exception;
+    }
+
+    private void tlAplicarOp(String descripcion, String titulo, String detalle, final TlOperacion op) {
+        final File entrada = tlAct;
+        final File salida = tlLibre();
+        tlAplicarConSalida(descripcion, titulo, detalle, entrada, salida, op);
+    }
+
+    private void tlAplicarConSalida(final String descripcion, String titulo, String detalle,
+            final File entrada, final File salida, final TlOperacion op) {
+        trabajar(titulo, detalle, (p, c) -> {
+            salida.delete();
+            try {
+                op.hacer(entrada, salida, p, c);
+            } catch (Exception e) {
+                salida.delete();
+                throw e;
+            }
+        }, () -> {
+            if (!salida.exists() || salida.length() == 0) {
+                mostrarError("El cambio no produjo audio. Prueba con otros ajustes.", this::tlPantalla);
+                return;
+            }
+            File viejo = tlAnt;
+            tlAnt = tlAct;
+            tlAct = salida;
+            tlBorrar(viejo);
+            tlCambios.add(descripcion);
+            tlUltimoCambio = descripcion;
+            tlAviso = "Apliqué: " + descripcion + ". Ahora el audio dura " + duracion(tlMarcos()) + ".";
+            tlPantalla();
+        }, this::tlPantalla);
+    }
+
+    /** Escucha cómo suena un cambio aplicado a los primeros segundos del audio actual. */
+    private void tlMuestra(final TlOperacion op, final TextView estado) {
+        detenerVista();
+        if (tts != null) tts.stop();
+        final int id = pantallaId;
+        final File actual = tlAct;
+        final File mIn = cache("taller_muestra_in.pcm");
+        final File mOut = cache("taller_muestra_out.pcm");
+        estado.setText("Preparando el ejemplo.");
+        new Thread(() -> {
+            String error = null;
+            short[] datos = null;
+            try {
+                long total = actual.length() / Audio.BYTES_MARCO;
+                long fin = Math.min(total, (long) TL_MUESTRA_SEG * Audio.HZ);
+                Audio.recortarPcm(actual, mIn, 0, fin, null, () -> false);
+                op.hacer(mIn, mOut, null, () -> false);
+                datos = Audio.tramo(mOut, 0, TL_MUESTRA_SEG * 2);
+            } catch (Throwable e) {
+                error = textoError(e);
+            } finally {
+                mIn.delete();
+                mOut.delete();
+            }
+            final short[] d = datos;
+            final String falla = error;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                if (falla != null) {
+                    estado.setText(falla);
+                    return;
+                }
+                estado.setText("Escuchando el ejemplo.");
+                reproducir(d, () -> {
+                    if (id != pantallaId) return;
+                    estado.setText("Terminó el ejemplo.");
+                });
+            });
+        }).start();
+    }
+
+    private void tlVolumen() {
+        nuevaPantalla("Taller: cambiar el volumen", this::tlPantalla);
+        guia("Elige cuánto cambiar el volumen y toca Aplicar.");
+        texto("Al subir el volumen, un limitador frena las partes más fuertes para que no se "
+                + "distorsionen.");
+        ciclo("Cambio de volumen", TL_DB_TXT, () -> tlDb, v -> tlDb = v);
+        // El cambio se lee al tocar, porque el ciclo cambia tlDb después de crear la pantalla.
+        final TlOperacion op = (in, out, p, c) -> {
+            double db = TL_DB[tlDb];
+            Volumen.aArchivo(in, out, Volumen.deDb(db), db > 0, p, c);
+        };
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar un ejemplo con los primeros " + TL_MUESTRA_SEG + " segundos",
+                () -> tlMuestra(op, estado));
+        boton("Aplicar este cambio", () -> {
+            detenerVista();
+            tlAplicarOp("volumen: " + TL_DB_TXT[tlDb], "Cambiando el volumen",
+                    "Estoy cambiando el volumen del audio. Mantén la aplicación abierta.", op);
+        });
+        boton("Atrás", () -> {
+            detenerVista();
+            tlPantalla();
+        });
+    }
+
+    private void tlVelocidad() {
+        nuevaPantalla("Taller: cambiar la velocidad", this::tlPantalla);
+        guia("Elige la velocidad y toca Aplicar. El tono se conserva.");
+        texto("La voz se oye más rápida o más lenta sin volverse más aguda ni más grave.");
+        ciclo("Velocidad", TL_VEL_TXT, () -> tlVelOp, v -> tlVelOp = v);
+        final TlOperacion op = (in, out, p, c) ->
+                Edicion.velocidad(in, out, TL_VEL[tlVelOp], true, p, c);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar un ejemplo con los primeros " + TL_MUESTRA_SEG + " segundos",
+                () -> tlMuestra(op, estado));
+        boton("Aplicar este cambio", () -> {
+            detenerVista();
+            tlAplicarOp("velocidad: " + TL_VEL_TXT[tlVelOp], "Cambiando la velocidad",
+                    "Estoy cambiando la velocidad del audio. Mantén la aplicación abierta.", op);
+        });
+        boton("Atrás", () -> {
+            detenerVista();
+            tlPantalla();
+        });
+    }
+
+    private void tlTono() {
+        nuevaPantalla("Taller: cambiar el tono", this::tlPantalla);
+        guia("Elige cuánto cambiar el tono y toca Aplicar. La duración no cambia.");
+        texto("Un semitono es un escalón de la escala musical. Doce semitonos son una octava.");
+        ciclo("Tono", TL_TONO_TXT, () -> tlTonoOp, v -> tlTonoOp = v);
+        final TlOperacion op = (in, out, p, c) -> Edicion.tono(in, out, TL_TONO[tlTonoOp], p, c);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar un ejemplo con los primeros " + TL_MUESTRA_SEG + " segundos",
+                () -> tlMuestra(op, estado));
+        boton("Aplicar este cambio", () -> {
+            detenerVista();
+            tlAplicarOp("tono: " + TL_TONO_TXT[tlTonoOp], "Cambiando el tono",
+                    "Estoy cambiando el tono del audio. Mantén la aplicación abierta.", op);
+        });
+        boton("Atrás", () -> {
+            detenerVista();
+            tlPantalla();
+        });
+    }
+
+    private void tlDesvanecer() {
+        nuevaPantalla("Taller: desvanecer", this::tlPantalla);
+        guia("Elige cuánto dura el desvanecimiento del inicio y del final, y toca Aplicar.");
+        texto("Al inicio el sonido sube poco a poco; al final baja poco a poco hasta el silencio.");
+        ciclo("Desvanecer el inicio", TL_DESV_TXT, () -> tlDesvIni, v -> tlDesvIni = v);
+        ciclo("Desvanecer el final", TL_DESV_TXT, () -> tlDesvFin, v -> tlDesvFin = v);
+        boton("Aplicar este cambio", () -> {
+            if (tlDesvIni == 0 && tlDesvFin == 0) {
+                aviso("Elige desvanecer el inicio, el final o los dos.");
+                return;
+            }
+            final long ini = (long) TL_DESV[tlDesvIni] * Audio.HZ;
+            final long fin = (long) TL_DESV[tlDesvFin] * Audio.HZ;
+            String d = "desvanecer" + (tlDesvIni > 0 ? " el inicio " + TL_DESV_TXT[tlDesvIni] : "")
+                    + (tlDesvIni > 0 && tlDesvFin > 0 ? " y" : "")
+                    + (tlDesvFin > 0 ? " el final " + TL_DESV_TXT[tlDesvFin] : "");
+            tlAplicarOp(d, "Desvaneciendo el audio",
+                    "Estoy aplicando el desvanecimiento. Mantén la aplicación abierta.",
+                    (in, out, p, c) -> Desvanecer.aArchivo(in, out, ini, fin, p, c));
+        });
+        boton("Atrás", this::tlPantalla);
+    }
+
+    private void tlSilencios() {
+        nuevaPantalla("Taller: quitar los silencios largos", this::tlPantalla);
+        guia("Elige qué silencios se recortan y toca Aplicar.");
+        texto("Se recortan los silencios que duran más que el mínimo, y en cada uno se deja una "
+                + "pausa corta para que el audio no suene atropellado. Después de aplicar te digo "
+                + "cuánto se quitó.");
+        ciclo("Silencio mínimo para recortar", SQ_MINIMOS_TXT, () -> tlSqMin, v -> tlSqMin = v);
+        ciclo("Pausa que se deja", SQ_DEJAR_TXT, () -> tlSqDejar, v -> tlSqDejar = v);
+        ciclo("Sensibilidad al silencio", SQ_SENS_TXT, () -> tlSqSens, v -> tlSqSens = v);
+        boton("Aplicar este cambio", () -> {
+            final long marcos = tlMarcos();
+            final int sens = tlSqSens;
+            final double minimo = SQ_MINIMOS[tlSqMin];
+            final double dejar = SQ_DEJAR[tlSqDejar];
+            final long[] quitado = new long[1];
+            final File entrada = tlAct;
+            final File salida = tlLibre();
+            tlAplicarConSalida("quitar silencios largos", "Quitando los silencios",
+                    "Estoy midiendo el volumen y recortando los silencios. Mantén la aplicación "
+                            + "abierta.", entrada, salida, (in, out, p, c) -> {
+                        float[] niveles = Silencios.niveles(in, escalar(p, 0, 50), c);
+                        List<long[]> cortes = Silencios.cortes(niveles, marcos, sens, minimo, dejar);
+                        if (cortes.isEmpty()) {
+                            throw new Exception("Con estos ajustes no encontré silencios que "
+                                    + "recortar. Prueba con un silencio mínimo más corto o con una "
+                                    + "sensibilidad más fuerte.");
+                        }
+                        quitado[0] = Silencios.quitados(cortes);
+                        Silencios.aArchivo(in, out, cortes, escalar(p, 50, 100), c);
+                    });
+        });
+        boton("Atrás", this::tlPantalla);
+    }
+
+    private void tlRuido() {
+        nuevaPantalla("Taller: reducir el ruido de fondo", this::tlPantalla);
+        guia("Elige la intensidad y toca Aplicar.");
+        texto("Una intensidad fuerte quita más ruido, pero puede dejar la voz con un sonido más "
+                + "apagado. Si dudas, escucha el ejemplo.");
+        ciclo("Intensidad", RR_TXT, () -> tlRuidoOp, v -> tlRuidoOp = v);
+        final TlOperacion op = (in, out, p, c) -> LimpiarRuido.aArchivo(in, out, 0,
+                in.length() / Audio.BYTES_MARCO, RR_VALORES[tlRuidoOp], p, c);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar un ejemplo con los primeros " + TL_MUESTRA_SEG + " segundos",
+                () -> tlMuestra(op, estado));
+        boton("Aplicar este cambio", () -> {
+            detenerVista();
+            tlAplicarOp("reducir el ruido, intensidad " + RR_TXT[tlRuidoOp], "Reduciendo el ruido",
+                    "Estoy limpiando el audio. Si es largo puede tardar varios minutos. Mantén la "
+                            + "aplicación abierta.", op);
+        });
+        boton("Atrás", () -> {
+            detenerVista();
+            tlPantalla();
+        });
+    }
+
+    private void tlRecorte() {
+        nuevaPantalla("Taller: recortar", this::tlPantalla);
+        guia("Escucha, marca el inicio y el fin del fragmento, y elige si lo conservas o lo quitas.");
+        if (tlMarcas == null || !tlAct.equals(tlMarcas.pcm) || tlMarcas.total != tlMarcos()) {
+            tlMarcas = new Marcas(tlAct, tlMarcos());
+        }
+        final Marcas m = tlMarcas;
+        bloqueMarcas(m);
+        boton("Conservar solo la selección", () -> {
+            detenerEscucha();
+            final long a = m.desde();
+            final long b = m.hasta();
+            if (b - a < Audio.HZ / 10) {
+                aviso("La selección es demasiado corta.");
+                return;
+            }
+            tlMarcas = null;
+            tlAplicarOp("conservar de " + textoMomento(a) + " a " + textoMomento(b),
+                    "Recortando el audio", "Estoy recortando el audio.",
+                    (in, out, p, c) -> Audio.recortarPcm(in, out, a, b, p, c));
+        });
+        boton("Quitar la selección y unir lo que queda", () -> {
+            detenerEscucha();
+            final long a = m.desde();
+            final long b = m.hasta();
+            if (b - a < Audio.HZ / 10) {
+                aviso("La selección es demasiado corta.");
+                return;
+            }
+            if (a <= 0 && b >= m.total) {
+                aviso("La selección es todo el audio: no quedaría nada.");
+                return;
+            }
+            tlMarcas = null;
+            tlAplicarOp("quitar de " + textoMomento(a) + " a " + textoMomento(b),
+                    "Quitando el fragmento", "Estoy quitando el fragmento y uniendo lo que queda.",
+                    (in, out, p, c) -> Edicion.quitarTramo(in, out, a, b, p, c));
+        });
+        boton("Atrás", () -> {
+            detenerEscucha();
+            tlPantalla();
+        });
+    }
+
+    private void tlGuardar() {
+        nuevaPantalla("Taller: guardar el audio", this::tlPantalla);
+        guia("Elige el formato, escribe el nombre y guarda el audio.");
+        texto("Se guarda una sola copia con todos los cambios aplicados: "
+                + (tlCambios.isEmpty() ? "ninguno todavía" : tlCambios.size() + " cambios")
+                + ". Dura " + duracion(tlMarcos()) + ".");
+        ciclo("Formato", Mp3.FORMATOS, () -> tlFormato, v -> tlFormato = v);
+        final EditText nombre = campoNombre("Nombre del audio", tlNombreSalida);
+        boton("Guardar el audio", () -> {
+            tlNombreSalida = nombre.getText().toString();
+            final int formato = tlFormato;
+            final String nom = nombreArchivo(tlNombreSalida, "Audio editado") + Mp3.extension(formato);
+            final String mime = Mp3.mime(formato);
+            final File pcm = tlAct;
+            final File tmp = cache("taller_salida" + Mp3.extension(formato));
+            final Uri[] resultado = new Uri[1];
+            trabajar("Guardando el audio", "Estoy guardando el audio. Mantén la aplicación abierta.",
+                    (p, c) -> {
+                        try {
+                            tmp.delete();
+                            if (formato == 2) Mp3.desdePcm(pcm, 0, tmp, escalar(p, 0, 95), c);
+                            else if (formato == 1) Audio.pcmAWav(pcm, tmp, escalar(p, 0, 95), c);
+                            else Audio.pcmAM4a(pcm, tmp, escalar(p, 0, 95), c);
+                            resultado[0] = Audio.guardar(this, tmp, nom, mime, false);
+                        } finally {
+                            tmp.delete();
+                        }
+                    }, () -> tlResultado(resultado[0], nom, mime), this::tlGuardar);
+        });
+        boton("Atrás", this::tlPantalla);
+    }
+
+    private void tlResultado(final Uri uri, String nombre, final String mime) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        ultimaMezclaUri = uri;
+        ultimaMezclaNombre = guardado;
+        nuevaPantalla("Audio guardado", this::mostrarMenu);
+        String t = "Listo: se guardó una copia nueva en la carpeta Música, dentro de la carpeta "
+                + Audio.CARPETA + ", con el nombre " + guardado + ". Llevaba " + tlCambios.size()
+                + (tlCambios.size() == 1 ? " cambio." : " cambios.");
+        texto(t);
+        guia(t);
+        boton("Reproducir el audio", () -> abrirArchivo(uri, mime));
+        boton("Compartir el audio", () -> compartir(uri, mime));
+        botonEliminar(uri, false);
+        boton("Crear un video con este audio", () -> vdUsarAudioExistente(uri, guardado));
+        boton("Seguir editando este audio en el taller, sin guardar otra copia", this::tlPantalla);
+        boton("Terminar y empezar con otro audio", () -> {
+            if (tlAct != null && !tlAct.equals(tlOrig)) tlAct.delete();
+            if (tlAnt != null && !tlAnt.equals(tlOrig)) tlAnt.delete();
+            if (tlOrig != null) tlOrig.delete();
+            tlOrig = null;
+            tlAct = null;
+            tlAnt = null;
+            tlCambios.clear();
+            tlInicio();
+        });
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // DUPLICAR UN FRAGMENTO DE UN VIDEO (versión 2.8, sugerencia de Ralbert, de Colombia)
+    // =====================================================================
+
+    private static final String[] DQ_DONDE = {
+        "Justo después del fragmento",
+        "Al principio del video",
+        "Al final del video",
+        "En un momento que elijo"
+    };
+    private static final String[] DQ_COPIAS = {
+        "1 copia: el fragmento se ve dos veces",
+        "2 copias: el fragmento se ve tres veces",
+        "3 copias: el fragmento se ve cuatro veces",
+        "4 copias: el fragmento se ve cinco veces",
+        "5 copias: el fragmento se ve seis veces"
+    };
+
+    private int dqDonde = 0;
+    private int dqCopias = 0;
+    private Marcas dqDest; // dónde van las copias, marcado escuchando (solo cuenta el inicio)
+    private Uri dqDestVideo;
+    private EditText dqCampoDest; // lo mismo, escrito (videos sin sonido y modo manual)
+    private String dqDestTexto = "";
+    private String dqNombreSalida = "";
+    private Uri dqNombreVideo;
+
+    private String dqNombreInicial() {
+        if (dqNombreVideo == null || !dqNombreVideo.equals(rvUri) || dqNombreSalida.isEmpty()) {
+            String base = sinExtension(rvNombre);
+            dqNombreSalida = base.isEmpty() ? "Video con fragmento duplicado"
+                    : base + " con fragmento duplicado";
+            dqNombreVideo = rvUri;
+        }
+        return dqNombreSalida;
+    }
+
+    /** Dónde van las copias y cuántas. Con escrito, también el cuadro para escribir el momento. */
+    private void dqBloqueDonde(boolean escrito) {
+        dqCampoDest = null;
+        ciclo("Dónde va la copia", DQ_DONDE, () -> dqDonde, v -> dqDonde = v);
+        ciclo("Cuántas copias", DQ_COPIAS, () -> dqCopias, v -> dqCopias = v);
+        if (escrito) {
+            texto("Si elegiste En un momento que elijo, escríbelo aquí en minutos y segundos, por "
+                    + "ejemplo 1:05. Las copias se ponen en el punto de corte del video más cercano "
+                    + "antes de ese momento.");
+            dqCampoDest = campoNombre("Momento de las copias", dqDestTexto);
+        }
+    }
+
+    /** El momento de las copias en milisegundos, o -1 si falta o no se entiende (y lo dice). */
+    private long dqMomentoMs() {
+        if (rvPcm != null && dqCampoDest == null) {
+            if (dqDest == null || dqDest.ini < 0 || dqDestVideo == null
+                    || !dqDestVideo.equals(rvUri)) {
+                aviso("Marca primero el momento de las copias con Marcar inicio aquí.");
+                return -1;
+            }
+            return dqDest.ini * 1000 / Audio.HZ;
+        }
+        String t = dqCampoDest != null ? dqCampoDest.getText().toString() : dqDestTexto;
+        double d = leerTiempo(t);
+        if (d < 0) {
+            aviso("No entendí el momento de las copias. Escríbelo como 1:05 o 1:05,250.");
+            return -1;
+        }
+        long ms = Math.round(d * 1000);
+        long total = (long) (rvInfo.seg * 1000);
+        if (ms > total + 1000) {
+            aviso("Ese momento pasa de la duración del video, que es " + rvTiempo(total) + ".");
+            return -1;
+        }
+        return ms;
+    }
+
+    private void dqBloqueGuardar(final Runnable volverAqui) {
+        texto("El fragmento se copia sin volver a comprimir la imagen, así que es rápido y no pierde "
+                + "calidad. Por eso tanto su inicio como su final se mueven al punto de corte del "
+                + "video más cercano, a veces unos segundos, y al terminar te digo desde dónde y hasta "
+                + "dónde quedó. Tu video original no se cambia: se guarda una copia nueva.");
+        final EditText nombre = campoNombre("Nombre del video", dqNombreInicial());
+        boton("Guardar el video con el fragmento duplicado", () -> {
+            detenerEscucha();
+            dqNombreSalida = nombre.getText().toString();
+            if (!rvEscribir) {
+                rvUsarMarcas();
+            } else if (rvCampoIni != null && !rvLeer(rvCampoIni, rvCampoFin, rvEstado)) {
+                aviso(rvEstado.getText().toString());
+                return;
+            }
+            dqExportar(volverAqui);
+        });
+    }
+
+    private void dqExportar(final Runnable volverAqui) {
+        final long totalMs = (long) (rvInfo.seg * 1000);
+        long pedido = -1;
+        if (dqDonde == 3) {
+            pedido = dqMomentoMs();
+            if (pedido < 0) return;
+        }
+        final long destMs = pedido;
+        final Uri video = rvUri;
+        final Video.Info info = rvInfo;
+        final File pcm = rvPcm;
+        final int giro = info.giro;
+        final double seg = info.seg;
+        final long iniMs = rvIniMs;
+        final long finMs = rvFinMs;
+        final boolean siguiente = rvPunto == 1;
+        final int donde = dqDonde;
+        final int copias = dqCopias + 1;
+        final String nombre = nombreArchivo(dqNombreSalida, "Video con fragmento duplicado") + ".mp4";
+        final File fAntes = cache("dq_antes.mp4");
+        final File fFrag = cache("dq_frag.mp4");
+        final File fDespues = cache("dq_despues.mp4");
+        final File fJunto = cache("dq_junto.mp4");
+        final File fSalida = cache("dq_salida.mp4");
+        final File pEntero = cache("dq_entero.pcm");
+        final File pAntes = cache("dq_antes.pcm");
+        final File pFrag = cache("dq_frag.pcm");
+        final File pDespues = cache("dq_despues.pcm");
+        final File pJunto = cache("dq_junto.pcm");
+        final File m4a = cache("dq_audio.m4a");
+        final Uri[] resultado = new Uri[1];
+        // Inicio y final del fragmento y sitio de las copias, en microsegundos; MAX es el final.
+        final long[] real = new long[3];
+        trabajar("Duplicando el fragmento",
+                "Estoy copiando el fragmento sin volver a comprimir la imagen. Mantén la aplicación "
+                        + "abierta.",
+                (p, c) -> {
+                    try {
+                        final long ki = VideoEdicion.puntoDeCorte(this, video, iniMs * 1000, siguiente);
+                        long k = Long.MAX_VALUE;
+                        if (finMs < totalMs - 100) {
+                            try {
+                                k = VideoEdicion.puntoDeCorte(this, video, finMs * 1000, true);
+                            } catch (Exception sinOtro) {
+                                k = Long.MAX_VALUE; // no hay otro punto de corte: llega al final
+                            }
+                        }
+                        if (k != Long.MAX_VALUE && k <= ki) {
+                            throw new Exception("Entre el inicio y el final que marcaste no hay un "
+                                    + "punto de corte del video. Alarga el fragmento o elige empezar "
+                                    + "en el punto anterior.");
+                        }
+                        long x;
+                        if (donde == 0) {
+                            x = k;
+                        } else if (donde == 1) {
+                            x = 0;
+                        } else if (donde == 2 || destMs >= totalMs - 100) {
+                            x = Long.MAX_VALUE;
+                        } else {
+                            x = VideoEdicion.puntoDeCorte(this, video, destMs * 1000, false);
+                        }
+                        real[0] = ki;
+                        real[1] = k;
+                        real[2] = x;
+                        final boolean hayAntes = x > 0;
+                        final boolean hayDespues = x != Long.MAX_VALUE;
+
+                        // La imagen, en pedazos que se copian tal cual y después se unen.
+                        if (hayAntes) {
+                            VideoEdicion.copiar(this, video, null, false, giro, 0, x, 1.0, fAntes,
+                                    escalar(p, 0, 20), c);
+                        }
+                        VideoEdicion.copiar(this, video, null, false, giro, ki, k, 1.0, fFrag,
+                                escalar(p, 20, 35), c);
+                        if (hayDespues) {
+                            VideoEdicion.copiar(this, video, null, false, giro, x, Long.MAX_VALUE,
+                                    1.0, fDespues, escalar(p, 35, 55), c);
+                        }
+                        List<Unir.Clip> partes = new ArrayList<>();
+                        if (hayAntes) {
+                            partes.add(Unir.leer(this, Uri.fromFile(fAntes), "la parte de antes"));
+                        }
+                        for (int i = 0; i < copias; i++) {
+                            partes.add(Unir.leer(this, Uri.fromFile(fFrag), "el fragmento"));
+                        }
+                        if (hayDespues) {
+                            partes.add(Unir.leer(this, Uri.fromFile(fDespues), "la parte de después"));
+                        }
+                        Unir.unir(this, partes, fJunto, escalar(p, 55, 70), c);
+
+                        File fin = fJunto;
+                        if (pcm != null) {
+                            // El sonido se corta y se une igual que la imagen.
+                            long marcos = Math.max(1, Math.round(seg * Audio.HZ));
+                            VideoEdicion.ajustarLargo(pcm, pEntero, marcos, c);
+                            long mKi = ki * Audio.HZ / 1000000;
+                            long mK = k == Long.MAX_VALUE ? marcos
+                                    : Math.min(marcos, k * Audio.HZ / 1000000);
+                            long mX = x == Long.MAX_VALUE ? marcos
+                                    : Math.min(marcos, x * Audio.HZ / 1000000);
+                            List<File> audios = new ArrayList<>();
+                            if (hayAntes) {
+                                Audio.recortarPcm(pEntero, pAntes, 0, mX, null, c);
+                                audios.add(pAntes);
+                            }
+                            Audio.recortarPcm(pEntero, pFrag, mKi, mK, null, c);
+                            for (int i = 0; i < copias; i++) audios.add(pFrag);
+                            if (hayDespues) {
+                                Audio.recortarPcm(pEntero, pDespues, mX, marcos, null, c);
+                                audios.add(pDespues);
+                            }
+                            Edicion.unir(audios, 0, pJunto, null, c);
+                            Audio.pcmAM4a(pJunto, m4a, escalar(p, 70, 85), c);
+                            double queda = pJunto.length() / (double) Audio.BYTES_MARCO / Audio.HZ;
+                            Video.unirConAudio(this, Uri.fromFile(fJunto), m4a, giro, queda, fSalida,
+                                    escalar(p, 85, 95), c);
+                            fin = fSalida;
+                        }
+                        resultado[0] = Audio.guardar(this, fin, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        fAntes.delete();
+                        fFrag.delete();
+                        fDespues.delete();
+                        fJunto.delete();
+                        fSalida.delete();
+                        pEntero.delete();
+                        pAntes.delete();
+                        pFrag.delete();
+                        pDespues.delete();
+                        pJunto.delete();
+                        m4a.delete();
+                    }
+                },
+                () -> {
+                    long ki = real[0];
+                    long k = real[1];
+                    long x = real[2];
+                    String fragmento = "desde " + rvTiempo(ki / 1000) + " hasta "
+                            + (k == Long.MAX_VALUE ? "el final del video" : rvTiempo(k / 1000));
+                    String lugar;
+                    if (donde == 0) {
+                        lugar = "Las copias van justo después del fragmento.";
+                    } else if (donde == 1) {
+                        lugar = "Las copias van al principio del video.";
+                    } else if (x == Long.MAX_VALUE) {
+                        lugar = "Las copias van al final del video.";
+                    } else {
+                        lugar = "Las copias van en " + rvTiempo(x / 1000) + ".";
+                    }
+                    String extra = " Dupliqué el fragmento " + fragmento + ". Se ve " + (copias + 1)
+                            + " veces. " + lugar;
+                    boolean ajustado = Math.abs(ki / 1000 - iniMs) >= 50
+                            || (k == Long.MAX_VALUE ? finMs < totalMs - 100
+                            : Math.abs(k / 1000 - finMs) >= 50);
+                    if (ajustado) {
+                        extra += " El fragmento empieza y termina en los puntos de corte del video "
+                                + "más cercanos a lo que marcaste.";
+                    }
+                    videoGuardado(resultado[0], nombre, extra,
+                            "Duplicar otro fragmento del mismo video",
+                            () -> empezar(this::dqPasoTramo, this::dqManual));
+                }, volverAqui);
+    }
+
+    private void dqInicio() {
+        nuevaPantalla("Duplicar un fragmento de un video", this::mostrarMenu);
+        String t = "Vamos a duplicar un fragmento de un video: escuchas el video, marcas dónde empieza "
+                + "y dónde termina el fragmento, y eliges si se repite justo después, al principio, "
+                + "al final o en otro momento, y cuántas veces. Te guiaré en tres pasos: el video, el "
+                + "fragmento y dónde van las copias. No se vuelve a comprimir la imagen, así que es "
+                + "rápido y no pierde calidad.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::dqPasoVideo);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void dqPasoVideo() {
+        nuevaPantalla("Paso 1: el video", this::dqInicio);
+        guia("Elige el video del que quieres duplicar un fragmento.");
+        rvBloqueVideo(this::dqPasoVideo);
+        if (rvUri != null) boton("Siguiente: elegir el fragmento", this::dqPasoTramo);
+        boton("Atrás", this::dqInicio);
+    }
+
+    private void dqPasoTramo() {
+        nuevaPantalla("Paso 2: el fragmento a duplicar", this::dqPasoVideo);
+        guia("Escucha y marca dónde empieza y dónde termina el fragmento que quieres duplicar.");
+        rvBloqueTramo(this::dqPasoTramo, true);
+        boton("Siguiente: dónde van las copias", () -> {
+            detenerEscucha();
+            if (!rvEscribir) {
+                rvUsarMarcas();
+                dqPasoDonde();
+            } else if (rvLeer(rvCampoIni, rvCampoFin, rvEstado)) {
+                dqPasoDonde();
+            }
+        });
+        boton("Atrás", this::dqPasoVideo);
+    }
+
+    private void dqPasoDonde() {
+        nuevaPantalla("Paso 3: dónde van las copias", this::dqPasoTramo);
+        guia("Elige dónde van las copias y cuántas quieres.");
+        texto(rvResumen());
+        dqBloqueDonde(false);
+        boton("Siguiente", () -> {
+            if (dqDonde == 3) dqPasoMomento();
+            else dqPasoGuardar();
+        });
+        boton("Atrás", this::dqPasoTramo);
+    }
+
+    private void dqPasoMomento() {
+        nuevaPantalla("Paso 4: el momento de las copias", this::dqPasoDonde);
+        guia("Marca el momento del video donde quieres las copias.");
+        dqCampoDest = null;
+        if (rvPcm != null) {
+            if (dqDest == null || !rvUri.equals(dqDestVideo)) {
+                dqDest = new Marcas(rvPcm, rvPcm.length() / Audio.BYTES_MARCO);
+                dqDestVideo = rvUri;
+            }
+            texto("Escucha el video y, en el momento donde quieres las copias, toca Marcar inicio "
+                    + "aquí. Solo cuenta la marca de inicio. Las copias se ponen en el punto de corte "
+                    + "del video más cercano antes de ese momento.");
+            bloqueMarcas(dqDest);
+        } else {
+            texto("Este video no tiene sonido para escucharlo. Escribe el momento donde quieres las "
+                    + "copias, en minutos y segundos, por ejemplo 1:05.");
+            dqCampoDest = campoNombre("Momento de las copias", dqDestTexto);
+        }
+        boton("Siguiente: guardar", () -> {
+            detenerEscucha();
+            if (dqCampoDest != null) dqDestTexto = dqCampoDest.getText().toString();
+            if (dqMomentoMs() < 0) return;
+            dqCampoDest = null;
+            dqPasoGuardar();
+        });
+        boton("Atrás", this::dqPasoDonde);
+    }
+
+    private void dqPasoGuardar() {
+        final Runnable atras = dqDonde == 3 ? this::dqPasoMomento : this::dqPasoDonde;
+        nuevaPantalla("Último paso: guardar el video", atras);
+        guia("Último paso. Escribe el nombre y guarda el video.");
+        texto(rvResumen() + " " + DQ_DONDE[dqDonde] + ". " + DQ_COPIAS[dqCopias] + ".");
+        rvCampoIni = null;
+        dqCampoDest = null;
+        dqBloqueGuardar(this::dqPasoGuardar);
+        boton("Atrás", atras);
+    }
+
+    private void dqManual() {
+        nuevaPantalla("Duplicar un fragmento de un video, modo manual", this::mostrarMenu);
+        encabezado("Video");
+        rvBloqueVideo(this::dqManual);
+        if (rvUri != null) {
+            encabezado("Fragmento");
+            rvBloqueTramo(this::dqManual, true);
+            encabezado("Dónde van las copias");
+            dqBloqueDonde(true);
+            encabezado("Guardar");
+            dqBloqueGuardar(this::dqManual);
         }
         boton("Volver al menú", this::mostrarMenu);
     }
@@ -15874,6 +16779,253 @@ public class MainActivity extends Activity {
             encabezado("Guardar");
             fiBloqueGuardar(this::fiManual);
         }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // CAMBIAR EL FONDO DETRÁS DE LA PERSONA EN UN VIDEO (versión 2.8, sugerencia de Carlos, de
+    // Colombia)
+    // =====================================================================
+
+    private Uri fdvUri;
+    private String fdvNombre;
+    private Video.Info fdvInfo;
+    private Uri fdvFondo;
+    private String fdvNombreSalida = "Video con fondo nuevo";
+    private long fdvMomentoMs = 0;
+
+    private void fdvCargar(final Uri u, final String nombre, final Video.Info info,
+            final Runnable alTerminar) {
+        fdvUri = u;
+        fdvNombre = nombre;
+        fdvInfo = info;
+        fdvMomentoMs = 0;
+        String base = sinExtension(nombre);
+        fdvNombreSalida = base.isEmpty() ? "Video con fondo nuevo" : base + " con fondo nuevo";
+        alTerminar.run();
+    }
+
+    private void fdvBloqueVideo(final Runnable refrescar) {
+        texto(fdvUri == null ? "Todavía no elegiste el video." : textoVideo(fdvNombre, fdvInfo));
+        boton(fdvUri == null ? "Elegir el video" : "Cambiar el video", () ->
+                elegirVideo((u, i) -> fdvCargar(u, nombreDe(u), i, refrescar), refrescar));
+    }
+
+    private void fdvBloqueFondo(final Runnable refrescar) {
+        texto(fdvFondo == null ? "Todavía no elegiste el fondo. Puede ser una foto de un parque, un "
+                + "paisaje o cualquier lugar de tu galería."
+                : "Fondo: " + nombreDe(fdvFondo) + ".");
+        boton(fdvFondo == null ? "Elegir el fondo" : "Cambiar el fondo", () ->
+                elegirOrigenImagenes(false, uris -> {
+                    fdvFondo = uris.get(0);
+                    refrescar.run();
+                }));
+    }
+
+    private void fdvBloqueRevisar(final Runnable volverAqui) {
+        if (fdvUri == null || fdvFondo == null) {
+            texto("Elige el video y el fondo para poder continuar.");
+            return;
+        }
+        texto("Para revisar, tomo un cuadro del video y le pongo el fondo. Elige de qué momento: "
+                + "conviene uno donde la persona se vea bien. Ahora está en el segundo "
+                + (fdvMomentoMs / 1000) + ".");
+        final long total = (long) (fdvInfo.seg * 1000);
+        ciclo("Momento para revisar", new String[] {"al principio", "a la cuarta parte",
+            "a la mitad", "a las tres cuartas partes"}, () -> {
+                if (fdvMomentoMs <= 0) return 0;
+                if (fdvMomentoMs < total * 3 / 8) return 1;
+                if (fdvMomentoMs < total * 5 / 8) return 2;
+                return 3;
+            }, v -> fdvMomentoMs = total * v / 4);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        final ImageView vista = new ImageView(this);
+        boton("Revisar cómo queda", () -> fdvRevisar(estado, vista));
+        vista.setAdjustViewBounds(true);
+        vista.setMaxHeight(dp(320));
+        vista.setContentDescription("Vista previa de un cuadro del video con el fondo nuevo");
+        contenido.addView(vista, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        boton("Describir cómo queda con Gemini", () -> conClave(() -> fdvDescribir(volverAqui),
+                volverAqui));
+        texto("La persona se separa del fondo dentro de tu teléfono, cuadro por cuadro, sin gastar "
+                + "cuota de Gemini. Solo si pides la descripción se envía un cuadro a Google, con tu "
+                + "clave.");
+        texto("Para cambiar el fondo hay que volver a comprimir todo el video, y separar a la persona "
+                + "en cada cuadro lleva tiempo: un video de un minuto puede tardar varios minutos. "
+                + "Funciona mejor con una sola persona, de frente, cerca de la cámara y con buena "
+                + "luz. El sonido se conserva y el video original no se cambia.");
+        final EditText nombre = campoNombre("Nombre del video", fdvNombreSalida);
+        boton("Guardar el video con el fondo nuevo", () -> {
+            fdvNombreSalida = nombre.getText().toString();
+            fdvExportar(volverAqui);
+        });
+    }
+
+    private void fdvRevisar(final TextView estado, final ImageView vista) {
+        final Uri video = fdvUri;
+        final Video.Info info = fdvInfo;
+        final Uri fondo = fdvFondo;
+        final long us = fdvMomentoMs * 1000;
+        final int id = pantallaId;
+        estado.setText("Separando a la persona del fondo en un cuadro, un momento.");
+        new Thread(() -> {
+            String t;
+            Bitmap b = null;
+            try {
+                FondoPerfil.Resultado r = FotoEnVideo.vistaFondo(this, video, info, fondo, us);
+                t = r.explicacion;
+                b = r.imagen;
+            } catch (Throwable ex) {
+                Registro.error("revisar el fondo de un video", ex);
+                t = textoError(ex);
+            }
+            final String s = t;
+            final Bitmap listo = b;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                estado.setText(s);
+                if (listo != null) {
+                    vista.setImageBitmap(listo);
+                    vista.setContentDescription("Vista previa. " + s);
+                }
+            });
+        }).start();
+    }
+
+    private void fdvDescribir(final Runnable volverAqui) {
+        final Uri video = fdvUri;
+        final Video.Info info = fdvInfo;
+        final Uri fondo = fdvFondo;
+        final long us = fdvMomentoMs * 1000;
+        final String clave = claveGemini();
+        final int idioma = prefs.getInt("desc_idioma", 0);
+        final File jpg = cache("fondo_video_vista.jpg");
+        final String[] resultado = new String[2];
+        trabajar("Describiendo cómo queda",
+                "Estoy preparando un cuadro del video y enviándolo a Gemini. Mantén la aplicación "
+                        + "abierta.",
+                (p, c) -> {
+                    try {
+                        FondoPerfil.Resultado r = FotoEnVideo.vistaFondo(this, video, info, fondo, us);
+                        resultado[1] = r.explicacion;
+                        try (FileOutputStream os = new FileOutputStream(jpg)) {
+                            r.imagen.compress(Bitmap.CompressFormat.JPEG, 90, os);
+                        }
+                        r.imagen.recycle();
+                        p.porcentaje(40);
+                        resultado[0] = Gemini.describirRecorte(this, Uri.fromFile(jpg), clave,
+                                Gemini.orden(clave, true), idioma, c);
+                        p.porcentaje(100);
+                    } finally {
+                        jpg.delete();
+                    }
+                },
+                () -> {
+                    nuevaPantalla("Así queda el video", volverAqui);
+                    TextView t = texto(resultado[0]);
+                    texto(resultado[1]);
+                    boton("Guardar el video", () -> fdvExportar(volverAqui));
+                    boton("Cambiar el video, el fondo o el momento", volverAqui);
+                    enfocarVista(t);
+                }, volverAqui);
+    }
+
+    private void fdvExportar(final Runnable volverAqui) {
+        final Uri video = fdvUri;
+        final Video.Info info = fdvInfo;
+        final Uri fondo = fdvFondo;
+        final String fondoNombre = nombreDe(fdvFondo);
+        final String nombre = nombreArchivo(fdvNombreSalida, "Video con fondo nuevo") + ".mp4";
+        final File imagen = cache("fdv_imagen.mp4");
+        final File pcm = cache("fdv_audio.pcm");
+        final File m4a = cache("fdv_audio.m4a");
+        final File salida = cache("fdv_salida.mp4");
+        final Uri[] resultado = new Uri[1];
+        final int[] encontrada = new int[1];
+        trabajar("Cambiando el fondo del video",
+                "Estoy separando a la persona del fondo en cada cuadro y volviendo a comprimir el "
+                        + "video. Puede tardar varios minutos. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        pcm.delete();
+                        m4a.delete();
+                        encontrada[0] = FotoEnVideo.cambiarFondo(this, video, info, fondo, imagen,
+                                escalar(p, 0, 88), c);
+                        boolean copia = info.audio && VideoEdicion.audioCopiable(this, video);
+                        File nuevo = null;
+                        if (info.audio && !copia) {
+                            Audio.decodificar(this, video, pcm, escalar(p, 88, 92), c);
+                            Audio.pcmAM4a(pcm, m4a, escalar(p, 92, 96), c);
+                            nuevo = m4a;
+                        }
+                        FotoEnVideo.ponerSonido(this, imagen, video, nuevo, copia, info.giro,
+                                info.seg, salida, c);
+                        resultado[0] = Audio.guardar(this, salida, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        imagen.delete();
+                        pcm.delete();
+                        m4a.delete();
+                        salida.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre,
+                        " Puse el fondo " + fondoNombre + " detrás de la persona. La encontré en "
+                                + encontrada[0] + " de cada 100 cuadros; en los demás se ve solo el "
+                                + "fondo nuevo.",
+                        "Probar con otro fondo en el mismo video",
+                        () -> empezar(this::fdvPasoFondo, this::fdvManual)),
+                volverAqui);
+    }
+
+    private void fdvInicio() {
+        nuevaPantalla("Cambiar el fondo detrás de la persona en un video", this::mostrarMenu);
+        String t = "Vamos a cambiar lo que está detrás de la persona en un video, por ejemplo poner "
+                + "un parque o un paisaje. La persona se separa del fondo dentro de tu teléfono, "
+                + "cuadro por cuadro. Funciona mejor con una sola persona, de frente y con buena "
+                + "luz, y tarda: puede ser varios minutos por cada minuto de video. Te guiaré en tres "
+                + "pasos: el video, el fondo, y revisar y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::fdvPasoVideo);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void fdvPasoVideo() {
+        nuevaPantalla("Paso 1: el video", this::fdvInicio);
+        guia("Elige el video.");
+        fdvBloqueVideo(this::fdvPasoVideo);
+        if (fdvUri != null) boton("Siguiente: el fondo", this::fdvPasoFondo);
+        boton("Atrás", this::fdvInicio);
+    }
+
+    private void fdvPasoFondo() {
+        nuevaPantalla("Paso 2: el fondo", this::fdvPasoVideo);
+        guia("Elige el fondo.");
+        fdvBloqueFondo(this::fdvPasoFondo);
+        if (fdvUri != null && fdvFondo != null) {
+            boton("Siguiente: revisar y guardar", this::fdvPasoGuardar);
+        }
+        boton("Atrás", this::fdvPasoVideo);
+    }
+
+    private void fdvPasoGuardar() {
+        nuevaPantalla("Paso 3: revisar y guardar", this::fdvPasoFondo);
+        guia("Último paso. Revisa cómo queda y guarda el video.");
+        fdvBloqueRevisar(this::fdvPasoGuardar);
+        boton("Atrás", this::fdvPasoFondo);
+    }
+
+    private void fdvManual() {
+        nuevaPantalla("Fondo detrás de la persona en un video, modo manual", this::mostrarMenu);
+        encabezado("Video");
+        fdvBloqueVideo(this::fdvManual);
+        encabezado("Fondo");
+        fdvBloqueFondo(this::fdvManual);
+        encabezado("Revisar y guardar");
+        fdvBloqueRevisar(this::fdvManual);
         boton("Volver al menú", this::mostrarMenu);
     }
 

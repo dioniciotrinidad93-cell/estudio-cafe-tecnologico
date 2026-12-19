@@ -42,7 +42,11 @@ final class FondoPerfil {
     }
 
     static Resultado componer(Context c, Uri persona, Uri fondo) throws Exception {
-        Bitmap p = Video.cargar(c, persona, LADO_MAX);
+        return componer(c, Video.cargar(c, persona, LADO_MAX), fondo);
+    }
+
+    /** Igual, con la imagen de la persona ya cargada (versión 2.8: un cuadro de un video). */
+    static Resultado componer(Context c, Bitmap p, Uri fondo) throws Exception {
         int w = p.getWidth();
         int h = p.getHeight();
         if (Math.max(w, h) > LADO_MAX) {
@@ -113,8 +117,8 @@ final class FondoPerfil {
         int porciento = (int) Math.round(100.0 * puntos / ((double) w * h));
         if (porciento < 3) {
             dest.recycle();
-            throw new Exception("No encontré a una persona en la primera foto. Elige una foto donde "
-                    + "se vea de frente y cerca, como una selfie.");
+            throw new Exception("No encontré a una persona en esta imagen. Elige una donde se "
+                    + "vea de frente y cerca, como una selfie.");
         }
         Resultado r = new Resultado();
         r.imagen = dest;

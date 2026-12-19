@@ -18,10 +18,19 @@ import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
 import android.net.Uri;
 
+import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.segmentation.Segmentation;
+import com.google.mlkit.vision.segmentation.SegmentationMask;
+import com.google.mlkit.vision.segmentation.Segmenter;
+import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions;
+
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Cambia la imagen de un tramo de un video por una foto del teléfono, conservando el sonido
@@ -1299,6 +1308,264 @@ final class FotoEnVideo {
             s.cerrar();
             cerrar(ex);
         }
+    }
+
+    // ---------- Fondo nuevo detrás de la persona (versión 2.8) ----------
+
+    /**
+     * Separa a la persona del fondo en cada cuadro, dentro del teléfono (ML Kit), y la pone encima
+     * del fondo elegido. Trabaja en los planos de color del video: la máscara se calcula con una
+     * versión pequeña del cuadro, ya derecha, y después se aplica al cuadro completo.
+     */
+    private static final class SeparadorFondo {
+        private static final int LADO_MASCARA = 320;
+        final int giro;
+        final int w;
+        final int h;
+        final int vw;
+        final int vh;
+        final int sw;
+        final int sh;
+        final Segmenter segmentador;
+        final Bitmap pequeno;
+        final int[] px;
+        final byte[] alfa;
+        float[] mascara;
+        int mw;
+        int mh;
+        boolean hayMascara;
+        int cuadros;
+        int conPersona;
+
+        SeparadorFondo(int giro, int w, int h) {
+            this.giro = giro;
+            this.w = w;
+            this.h = h;
+            boolean echado = acostado(giro);
+            vw = echado ? h : w;
+            vh = echado ? w : h;
+            double f = Math.min(1.0, (double) LADO_MASCARA / Math.max(vw, vh));
+            sw = Math.max(16, (int) Math.round(vw * f));
+            sh = Math.max(16, (int) Math.round(vh * f));
+            segmentador = Segmentation.getClient(new SelfieSegmenterOptions.Builder()
+                    .setDetectorMode(SelfieSegmenterOptions.STREAM_MODE)
+                    .build());
+            pequeno = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
+            px = new int[sw * sh];
+            alfa = new byte[w * h];
+        }
+
+        void cerrar() {
+            try {
+                segmentador.close();
+            } catch (Exception ignorada) {
+                // nada
+            }
+            pequeno.recycle();
+        }
+
+        /** Pasa el cuadro a una imagen pequeña y derecha, y le pide la máscara al separador. */
+        private void calcularMascara(Cuadro base) throws Exception {
+            for (int j = 0; j < sh; j++) {
+                int uy = Math.min(vh - 1, (int) ((j + 0.5f) * vh / sh));
+                for (int i = 0; i < sw; i++) {
+                    int ux = Math.min(vw - 1, (int) ((i + 0.5f) * vw / sw));
+                    int cx;
+                    int cy;
+                    switch (giro) {
+                        case 90:
+                            cx = uy;
+                            cy = h - 1 - ux;
+                            break;
+                        case 180:
+                            cx = w - 1 - ux;
+                            cy = h - 1 - uy;
+                            break;
+                        case 270:
+                            cx = w - 1 - uy;
+                            cy = ux;
+                            break;
+                        default:
+                            cx = ux;
+                            cy = uy;
+                            break;
+                    }
+                    int yy = (base.y[cy * w + cx] & 255) - 16;
+                    int ci = (cy >> 1) * (w >> 1) + (cx >> 1);
+                    int uu = (base.u[ci] & 255) - 128;
+                    int vv = (base.v[ci] & 255) - 128;
+                    int r = (298 * yy + 409 * vv + 128) >> 8;
+                    int g = (298 * yy - 100 * uu - 208 * vv + 128) >> 8;
+                    int b = (298 * yy + 516 * uu + 128) >> 8;
+                    r = r < 0 ? 0 : Math.min(r, 255);
+                    g = g < 0 ? 0 : Math.min(g, 255);
+                    b = b < 0 ? 0 : Math.min(b, 255);
+                    px[j * sw + i] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                }
+            }
+            pequeno.setPixels(px, 0, sw, 0, 0, sw, sh);
+            try {
+                SegmentationMask m = Tasks.await(
+                        segmentador.process(InputImage.fromBitmap(pequeno, 0)), 20,
+                        TimeUnit.SECONDS);
+                mw = m.getWidth();
+                mh = m.getHeight();
+                ByteBuffer b = m.getBuffer().duplicate().order(ByteOrder.nativeOrder());
+                b.rewind();
+                if (mascara == null || mascara.length != mw * mh) mascara = new float[mw * mh];
+                for (int i = 0; i < mascara.length; i++) mascara[i] = b.getFloat();
+                hayMascara = true;
+            } catch (Exception e) {
+                // Si falla un cuadro se usa la máscara del anterior; si falla el primero, no hay.
+                if (!hayMascara) {
+                    throw new Exception("El teléfono no pudo separar a la persona del fondo en "
+                            + "este video.");
+                }
+            }
+        }
+
+        /** Copia en trabajo la persona del cuadro base sobre el fondo ya preparado. */
+        Cuadro componer(Cuadro base, Cuadro fondo, Cuadro trabajo) throws Exception {
+            calcularMascara(base);
+            final float fx = vw <= 1 ? 0 : (float) (mw - 1) / (vw - 1);
+            final float fy = vh <= 1 ? 0 : (float) (mh - 1) / (vh - 1);
+            long dentro = 0;
+            long muestras = 0;
+            for (int cy = 0; cy < h; cy++) {
+                for (int cx = 0; cx < w; cx++) {
+                    int ux;
+                    int uy;
+                    switch (giro) {
+                        case 90:
+                            ux = h - 1 - cy;
+                            uy = cx;
+                            break;
+                        case 180:
+                            ux = w - 1 - cx;
+                            uy = h - 1 - cy;
+                            break;
+                        case 270:
+                            ux = cy;
+                            uy = w - 1 - cx;
+                            break;
+                        default:
+                            ux = cx;
+                            uy = cy;
+                            break;
+                    }
+                    float a = FondoPerfil.opacidad(FondoPerfil.valor(mascara, mw, mh, ux * fx,
+                            uy * fy));
+                    int a8 = Math.round(a * 255);
+                    alfa[cy * w + cx] = (byte) a8;
+                    if (((cx | cy) & 7) == 0) {
+                        muestras++;
+                        if (a8 >= 128) dentro++;
+                    }
+                }
+            }
+            for (int i = 0; i < w * h; i++) {
+                int a = alfa[i] & 255;
+                trabajo.y[i] = a == 255 ? base.y[i] : a == 0 ? fondo.y[i]
+                        : (byte) (((base.y[i] & 255) * a + (fondo.y[i] & 255) * (255 - a) + 127)
+                        / 255);
+            }
+            int cw = w / 2;
+            for (int j = 0; j < h / 2; j++) {
+                for (int i = 0; i < cw; i++) {
+                    int k = 2 * j * w + 2 * i;
+                    int a = ((alfa[k] & 255) + (alfa[k + 1] & 255) + (alfa[k + w] & 255)
+                            + (alfa[k + w + 1] & 255) + 2) / 4;
+                    int d = j * cw + i;
+                    if (a == 255) {
+                        trabajo.u[d] = base.u[d];
+                        trabajo.v[d] = base.v[d];
+                    } else if (a == 0) {
+                        trabajo.u[d] = fondo.u[d];
+                        trabajo.v[d] = fondo.v[d];
+                    } else {
+                        trabajo.u[d] = (byte) (((base.u[d] & 255) * a + (fondo.u[d] & 255)
+                                * (255 - a) + 127) / 255);
+                        trabajo.v[d] = (byte) (((base.v[d] & 255) * a + (fondo.v[d] & 255)
+                                * (255 - a) + 127) / 255);
+                    }
+                }
+            }
+            cuadros++;
+            if (muestras > 0 && dentro * 100 >= muestras * 3) conPersona++;
+            return trabajo;
+        }
+    }
+
+    /**
+     * Escribe en temporal la imagen del video con el fondo nuevo detrás de la persona. No escribe el
+     * sonido. Devuelve en cuántos de cada cien cuadros encontró a una persona.
+     */
+    static int cambiarFondo(Context c, Uri video, Video.Info info, Uri fondo, File temporal,
+            Audio.Progreso prog, Audio.Cancelado can) throws Exception {
+        final SeparadorFondo[] sep = new SeparadorFondo[1];
+        try {
+            recodificar(c, video, info, new long[0], (w, h) -> {
+                final boolean echado = acostado(info.giro);
+                final int vw = echado ? h : w;
+                final int vh = echado ? w : h;
+                Bitmap f = Video.cargar(c, fondo, Math.max(vw, vh));
+                Bitmap visto = Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888);
+                float s = Math.max((float) vw / f.getWidth(), (float) vh / f.getHeight());
+                float fw = f.getWidth() * s;
+                float fh = f.getHeight() * s;
+                new Canvas(visto).drawBitmap(f, null, new RectF((vw - fw) / 2, (vh - fh) / 2,
+                        (vw + fw) / 2, (vh + fh) / 2),
+                        new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));
+                f.recycle();
+                Bitmap dentro = girar(visto, (360 - info.giro) % 360);
+                final Cuadro cuadroFondo = new Cuadro(w, h);
+                Video.aYuv(dentro, w, h, new int[w * h], cuadroFondo.y, cuadroFondo.u,
+                        cuadroFondo.v);
+                dentro.recycle();
+                final SeparadorFondo sf = new SeparadorFondo(info.giro, w, h);
+                sep[0] = sf;
+                final Cuadro trabajo = new Cuadro(w, h);
+                return new Pintor() {
+                    @Override
+                    public int tramo(long pts) {
+                        return 0;
+                    }
+
+                    @Override
+                    public Cuadro pintar(int tramo, Cuadro base) {
+                        try {
+                            return sf.componer(base, cuadroFondo, trabajo);
+                        } catch (Exception e) {
+                            throw new IllegalStateException(e.getMessage(), e);
+                        }
+                    }
+                };
+            }, temporal, prog, can);
+            SeparadorFondo sf = sep[0];
+            int porciento = sf == null || sf.cuadros == 0 ? 0
+                    : (int) Math.round(100.0 * sf.conPersona / sf.cuadros);
+            if (porciento < 15) {
+                temporal.delete();
+                throw new Exception("No encontré a una persona en casi ningún momento del video. "
+                        + "Funciona mejor con una sola persona, de frente, cerca de la cámara y con "
+                        + "buena luz.");
+            }
+            return porciento;
+        } catch (IllegalStateException e) {
+            temporal.delete();
+            throw new Exception(e.getMessage() == null ? "No pude cambiar el fondo." : e.getMessage());
+        } finally {
+            if (sep[0] != null) sep[0].cerrar();
+        }
+    }
+
+    /** Un cuadro del video con el fondo nuevo, y con palabras cómo quedó; sirve para revisarlo. */
+    static FondoPerfil.Resultado vistaFondo(Context c, Uri video, Video.Info info, Uri fondo,
+            long us) throws Exception {
+        int[] t = tamanoVisto(info);
+        Bitmap cuadro = cuadroDelVideo(c, video, us, t[0], t[1]);
+        if (cuadro == null) throw new Exception("No pude leer un cuadro del video.");
+        return FondoPerfil.componer(c, cuadro, fondo);
     }
 
     // ---------- Video horizontal a vertical (versión 2.3) ----------

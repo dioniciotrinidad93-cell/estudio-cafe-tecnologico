@@ -1,1 +1,1 @@
-Versión 2.7: eliminar el audio o video recién guardado, poner una imagen al final de un video, reducir el ruido de un video y revisar un video para Instagram y Facebook.
+Versión 2.8: duplicar un fragmento de un video, taller de audio para aplicar varios cambios seguidos sin hacer copias, imágenes con movimiento (deslizar a los lados, arriba y abajo) y cambiar el fondo detrás de la persona en un video.
