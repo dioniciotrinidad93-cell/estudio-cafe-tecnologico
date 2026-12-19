@@ -1,1 +1,1 @@
-Versión 2.8: duplicar un fragmento de un video, taller de audio para aplicar varios cambios seguidos sin hacer copias, imágenes con movimiento (deslizar a los lados, arriba y abajo) y cambiar el fondo detrás de la persona en un video.
+Versión 2.9: se quita el microcorte al unir audios, foto de fondo fija para el video con imágenes, encuadre propio para cada foto y juntar a dos personas en una sola foto.

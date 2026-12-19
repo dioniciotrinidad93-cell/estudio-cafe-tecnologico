@@ -141,6 +141,24 @@ final class Video {
         "Imagen completa con barras negras"
     };
 
+    /**
+     * Versión 2.9 (sugerencia de Val, de Venezuela): cada imagen puede tener su propio encuadre, para
+     * mezclar fotos verticales y horizontales. La opción 0 es "como el general"; las demás son las de
+     * NOMBRES_ENCUADRE, desplazadas un lugar (el valor guardado en Imagen.encuadre va de -1 a 2).
+     */
+    static final String[] NOMBRES_ENCUADRE_FOTO = {
+        "Como el encuadre general de todas las imágenes",
+        NOMBRES_ENCUADRE[0],
+        NOMBRES_ENCUADRE[1],
+        NOMBRES_ENCUADRE[2]
+    };
+
+    /** El encuadre que se usa para una imagen: el suyo si lo eligió, y si no el general. */
+    static int encuadreDe(Imagen im, int general) {
+        if (im != null && im.encuadre >= 0 && im.encuadre < NOMBRES_ENCUADRE.length) return im.encuadre;
+        return general;
+    }
+
     static final String[] NOMBRES_ROTULO_POS = {"Arriba", "En el centro", "Abajo"};
     static final String[] NOMBRES_ROTULO_TAM = {"Pequeño", "Mediano", "Grande"};
 
@@ -300,6 +318,7 @@ final class Video {
         double nitidez;
         int seg; // duración en segundos si se personaliza
         int zoom; // 0 sin zoom, 1 acercar, 2 alejar
+        int encuadre = -1; // versión 2.9: -1 como el general, o 0 a 2 (ver NOMBRES_ENCUADRE)
         String descripcion = ""; // descripción hecha con Gemini
         String rotulo = ""; // texto que se dibuja sobre la imagen (título, dedicatoria...)
         int rotuloPos = 2; // 0 arriba, 1 en el centro, 2 abajo
@@ -524,9 +543,30 @@ final class Video {
     /** Prepara el fondo del cuadro: negro, o la imagen muy difuminada si el encuadre es el 1. */
     private static void dibujarFondo(Bitmap src, Bitmap dest, int w, int h, int modo,
             ColorFilter cf) {
+        dibujarFondo(src, dest, w, h, modo, cf, null);
+    }
+
+    /**
+     * Versión 2.9 (sugerencia de Val, de Venezuela): con una foto de fondo fija, esa misma foto llena
+     * todo el cuadro detrás de cada imagen, en lugar del negro o del fondo borroso. Las imágenes con
+     * encuadre de relleno la tapan por completo; las demás se ven enteras sobre ella.
+     */
+    private static void dibujarFondo(Bitmap src, Bitmap dest, int w, int h, int modo,
+            ColorFilter cf, Bitmap fijo) {
         Canvas cv = new Canvas(dest);
         Paint pt = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         cv.drawColor(Color.BLACK);
+        if (fijo != null) {
+            int fw = fijo.getWidth();
+            int fh = fijo.getHeight();
+            float sf = Math.max((float) w / fw, (float) h / fh);
+            float dwf = fw * sf;
+            float dhf = fh * sf;
+            pt.setColorFilter(cf);
+            cv.drawBitmap(fijo, null, new RectF((w - dwf) / 2, (h - dhf) / 2, (w + dwf) / 2,
+                    (h + dhf) / 2), pt);
+            return;
+        }
         if (modo != 1) return;
         int sw = src.getWidth();
         int sh = src.getHeight();
@@ -894,22 +934,32 @@ final class Video {
      */
     static Bitmap vistaImagen(Context c, Imagen im, int formato, int ligero, int encuadre,
             int filtro, int vineta) throws Exception {
+        return vistaImagen(c, im, formato, ligero, encuadre, filtro, vineta, null);
+    }
+
+    /** Igual, con la foto de fondo fija de la versión 2.9 (null si no hay) y el encuadre de la imagen. */
+    static Bitmap vistaImagen(Context c, Imagen im, int formato, int ligero, int encuadre,
+            int filtro, int vineta, Uri fondoFijo) throws Exception {
         int[] t = tamano(formato, ligero);
         int w = t[0];
         int h = t[1];
+        final int modo = encuadreDe(im, encuadre);
         Bitmap src = cargar(c, im.uri, Math.max(w, h));
         Bitmap fondo = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Bitmap dest = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         ColorFilter cf = filtroColor(filtro);
         Bitmap vig = crearVineta(w, h, vineta);
         Rotulo rot = rotulo(im, w, h);
+        Bitmap fijo = null;
         try {
-            dibujarFondo(src, fondo, w, h, encuadre, cf);
-            dibujarPrimerPlano(src, fondo, dest, w, h, encuadre, 1f, rot, null, cf, vig);
+            if (fondoFijo != null) fijo = cargar(c, fondoFijo, Math.max(w, h));
+            dibujarFondo(src, fondo, w, h, modo, cf, fijo);
+            dibujarPrimerPlano(src, fondo, dest, w, h, modo, 1f, rot, null, cf, vig);
         } finally {
             if (rot != null) rot.liberar();
             src.recycle();
             fondo.recycle();
+            if (fijo != null) fijo.recycle();
             if (vig != null) vig.recycle();
         }
         return dest;
@@ -1094,6 +1144,18 @@ final class Video {
             double totalSeg, int formato, int encuadre, int flash, int transVis, int transDur,
             int ligero, int filtro, int vineta, File salida, File temporal, Audio.Progreso prog,
             Audio.Cancelado can) throws Exception {
+        crear(c, imagenes, durSeg, audioM4a, totalSeg, formato, encuadre, flash, transVis, transDur,
+                ligero, filtro, vineta, null, salida, temporal, prog, can);
+    }
+
+    /**
+     * Igual que la anterior, con la foto de fondo fija de la versión 2.9 (fondoFijo, null si no hay).
+     * Cada imagen usa su propio encuadre si lo eligió (ver encuadreDe) y, si no, el general.
+     */
+    static void crear(Context c, List<Imagen> imagenes, double[] durSeg, File audioM4a,
+            double totalSeg, int formato, int encuadre, int flash, int transVis, int transDur,
+            int ligero, int filtro, int vineta, Uri fondoFijo, File salida, File temporal,
+            Audio.Progreso prog, Audio.Cancelado can) throws Exception {
         final int[] tam = tamano(formato, ligero);
         final int w = tam[0];
         final int h = tam[1];
@@ -1181,6 +1243,15 @@ final class Video {
             Bitmap saliente = conTransVis ? Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) : null;
             final ColorFilter cf = filtroColor(filtro);
             final Bitmap vig = crearVineta(w, h, vineta);
+            // La foto de fondo fija se carga una sola vez para todo el video.
+            Bitmap fijo = null;
+            if (fondoFijo != null) {
+                try {
+                    fijo = cargar(c, fondoFijo, Math.max(w, h));
+                } catch (Exception e) {
+                    throw new Exception("No pude abrir la foto de fondo. Elígela de nuevo o quítala.");
+                }
+            }
             Bitmap prevSrc = null;
             Bitmap prevFondo = null;
             Rotulo prevRot = null;
@@ -1201,7 +1272,8 @@ final class Video {
                 // Con zoom se carga la imagen más grande, para que al acercarla no se vea borrosa.
                 Bitmap src = cargar(c, im.uri, zoomea ? Math.max(w, h) * 3 / 2 : Math.max(w, h));
                 Bitmap fondo = (conTransVis && prevFondo == fondoA) ? fondoB : fondoA;
-                dibujarFondo(src, fondo, w, h, encuadre, cf);
+                final int encIm = encuadreDe(im, encuadre);
+                dibujarFondo(src, fondo, w, h, encIm, cf, fijo);
                 final Rotulo rot = rotulo(im, w, h);
                 final long ini = cuadroActual;
                 final long cuantos = fin - ini;
@@ -1218,8 +1290,9 @@ final class Video {
                     // La imagen que sale, tal como quedó en su último cuadro.
                     float[] mFin = movimiento(prevZoom, 1.0);
                     animar(prevIm, prevCuantos - 1, prevCuantos, fps, prevRot, an);
-                    dibujarPrimerPlano(prevSrc, prevFondo, saliente, w, h, encuadre, mFin[0],
-                            mFin[1], mFin[2], prevRot, an, cf, vig);
+                    dibujarPrimerPlano(prevSrc, prevFondo, saliente, w, h,
+                            encuadreDe(prevIm, encuadre), mFin[0], mFin[1], mFin[2], prevRot, an, cf,
+                            vig);
                 }
                 final long[] ventAnim = cuadrosAnimTexto(im, rot, cuantos, fps);
                 final long inicioSalida = ventAnim[1] > 0 ? fin - ventAnim[1] : Long.MAX_VALUE;
@@ -1242,7 +1315,7 @@ final class Video {
                                 mov = movimiento(im.zoom, t);
                             }
                             animar(im, rel, cuantos, fps, rot, an);
-                            dibujarPrimerPlano(src, fondo, cuadro, w, h, encuadre, mov[0], mov[1],
+                            dibujarPrimerPlano(src, fondo, cuadro, w, h, encIm, mov[0], mov[1],
                                     mov[2], rot, an, cf, vig);
                             Bitmap listo = cuadro;
                             if (enTrans) {
@@ -1255,7 +1328,7 @@ final class Video {
                         } else {
                             if (!baseLista) {
                                 an.reiniciar();
-                                dibujarPrimerPlano(src, fondo, cuadro, w, h, encuadre, 1f, rot, an,
+                                dibujarPrimerPlano(src, fondo, cuadro, w, h, encIm, 1f, rot, an,
                                         cf, vig);
                                 aYuv(cuadro, w, h, px, yy, uu, vv);
                                 baseLista = true;
@@ -1314,6 +1387,7 @@ final class Video {
             if (mezcla != null) mezcla.recycle();
             if (saliente != null) saliente.recycle();
             if (vig != null) vig.recycle();
+            if (fijo != null) fijo.recycle();
             if (prevSrc != null) prevSrc.recycle();
             if (prevRot != null) prevRot.liberar();
             muxIniciado = est[1] == 1;

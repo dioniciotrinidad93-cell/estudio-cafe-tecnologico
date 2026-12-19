@@ -87,29 +87,145 @@ final class Edicion {
 
     // ---------- Unir audios ----------
 
+    /** Lo más que se recorta de silencio en cada borde de una unión: 100 milisegundos. */
+    private static final int BORDE_MAX = Audio.HZ / 10;
+    /** Una muestra con menos fuerza que esto (unos -60 dB) cuenta como silencio. */
+    private static final int BORDE_UMBRAL = 32;
+    /** El cruce suave entre dos audios pegados: unos 6 milisegundos. */
+    private static final int CRUCE_MAX = Audio.HZ * 6 / 1000;
+
+    /** Lee n marcos estéreo desde el marco indicado; lo que no se pueda leer queda en cero. */
+    private static short[] leerMarcos(File f, long desde, int n) throws IOException {
+        short[] d = new short[Math.max(0, n) * 2];
+        if (n <= 0) return d;
+        try (Audio.Lector l = new Audio.Lector(f)) {
+            l.buscar(desde);
+            l.leer(d, 0, n);
+        }
+        return d;
+    }
+
+    /** Cuántos marcos de silencio hay al principio del audio, hasta un tope de 100 ms. */
+    private static long silencioInicio(File f, long total) throws IOException {
+        int tope = (int) Math.min(BORDE_MAX, total / 4);
+        if (tope <= 0) return 0;
+        short[] d = leerMarcos(f, 0, tope);
+        for (int i = 0; i < tope; i++) {
+            if (Math.abs((int) d[2 * i]) > BORDE_UMBRAL || Math.abs((int) d[2 * i + 1]) > BORDE_UMBRAL) {
+                return i;
+            }
+        }
+        return tope;
+    }
+
+    /** Cuántos marcos de silencio hay al final del audio, hasta un tope de 100 ms. */
+    private static long silencioFinal(File f, long total) throws IOException {
+        int tope = (int) Math.min(BORDE_MAX, total / 4);
+        if (tope <= 0) return 0;
+        short[] d = leerMarcos(f, total - tope, tope);
+        for (int i = tope - 1; i >= 0; i--) {
+            if (Math.abs((int) d[2 * i]) > BORDE_UMBRAL || Math.abs((int) d[2 * i + 1]) > BORDE_UMBRAL) {
+                return tope - 1 - i;
+            }
+        }
+        return tope;
+    }
+
+    /** Escribe el cruce suave: el final del primer audio baja mientras sube el principio del segundo. */
+    private static void escribirCruce(OutputStream os, short[] a, short[] b, int x) throws IOException {
+        byte[] bytes = new byte[x * B];
+        for (int i = 0; i < x; i++) {
+            double t = (i + 0.5) / x;
+            double ga = Math.cos(t * Math.PI / 2);
+            double gb = Math.sin(t * Math.PI / 2);
+            for (int c = 0; c < 2; c++) {
+                int v = (int) Math.round(a[2 * i + c] * ga + b[2 * i + c] * gb);
+                if (v > 32767) v = 32767;
+                if (v < -32768) v = -32768;
+                bytes[i * B + 2 * c] = (byte) v;
+                bytes[i * B + 2 * c + 1] = (byte) (v >> 8);
+            }
+        }
+        os.write(bytes, 0, x * B);
+    }
+
     /**
      * Une varios audios de trabajo, uno detrás de otro, en el orden de la lista. Entre uno y otro
      * puede haber una pausa de silencio, en segundos.
+     *
+     * <p>Versión 2.9: al decodificar MP3 o M4A queda un poquito de silencio al principio y al final de
+     * cada audio (el relleno del códec), y al pegarlos se oía como un microcorte. Ahora, en cada unión
+     * se quita ese silencio (hasta 100 ms por lado) y, si no hay pausa, los dos audios se cruzan unos
+     * 6 ms para que no haya salto ni hueco. El principio del primer audio y el final del último no se
+     * tocan.
      */
     static void unir(List<File> entradas, double pausaSeg, File salida, Audio.Progreso prog,
             Audio.Cancelado can) throws Exception {
+        unir(entradas, pausaSeg, salida, prog, can, true);
+    }
+
+    /**
+     * Igual que la anterior; con pulir en falso los audios se pegan tal cual, sin quitar silencio ni
+     * cruzarlos (para cuando el audio tiene que seguir midiendo exactamente lo mismo, como en un video).
+     */
+    static void unir(List<File> entradas, double pausaSeg, File salida, Audio.Progreso prog,
+            Audio.Cancelado can, boolean pulir) throws Exception {
+        int cuantos = entradas.size();
         long total = 0;
         for (File f : entradas) total += f.length() / B;
-        if (entradas.size() < 2) throw new Exception("Elige al menos dos audios.");
+        if (cuantos < 2) throw new Exception("Elige al menos dos audios.");
         if (total <= 0) throw new Exception("No hay audio que unir.");
         long pausa = Math.round(Math.max(0, pausaSeg) * Audio.HZ);
-        long totalConPausas = total + pausa * (entradas.size() - 1);
+        long totalConPausas = total + pausa * (cuantos - 1);
         Avance av = new Avance(prog, totalConPausas);
+
+        // Dónde empieza y dónde termina de verdad el sonido de cada audio, en marcos.
+        long[] ini = new long[cuantos];
+        long[] fin = new long[cuantos];
+        for (int k = 0; k < cuantos; k++) {
+            revisarCancelado(can);
+            File f = entradas.get(k);
+            long t = f.length() / B;
+            ini[k] = pulir && k > 0 ? silencioInicio(f, t) : 0;
+            fin[k] = pulir && k < cuantos - 1 ? t - silencioFinal(f, t) : t;
+            if (fin[k] <= ini[k]) {
+                // Un audio que es todo silencio se deja como está.
+                ini[k] = 0;
+                fin[k] = t;
+            }
+        }
+        // Marcos que se cruzan en cada unión (cero si hay pausa).
+        long[] cruce = new long[cuantos - 1];
+        if (pulir && pausa <= 0) {
+            for (int j = 0; j < cuantos - 1; j++) {
+                long a = fin[j] - ini[j];
+                long b = fin[j + 1] - ini[j + 1];
+                cruce[j] = Math.max(0, Math.min(CRUCE_MAX, Math.min(a, b) / 4));
+            }
+        }
+
         salida.delete();
         try (OutputStream os = new BufferedOutputStream(new FileOutputStream(salida), 1 << 16)) {
             long hecho = 0; // en bytes
-            for (int k = 0; k < entradas.size(); k++) {
+            for (int k = 0; k < cuantos; k++) {
+                File f = entradas.get(k);
                 if (k > 0 && pausa > 0) {
                     escribirSilencio(os, pausa);
                     hecho += pausa * B;
                     av.hecho(hecho / B);
                 }
-                hecho = copiar(entradas.get(k), 0, Long.MAX_VALUE, os, av, hecho, can);
+                long desde = ini[k] + (k > 0 ? cruce[k - 1] : 0);
+                long hasta = fin[k] - (k < cuantos - 1 ? cruce[k] : 0);
+                hecho = copiar(f, desde, hasta, os, av, hecho, can);
+                if (k < cuantos - 1 && cruce[k] > 0) {
+                    revisarCancelado(can);
+                    int x = (int) cruce[k];
+                    short[] a = leerMarcos(f, fin[k] - x, x);
+                    short[] b = leerMarcos(entradas.get(k + 1), ini[k + 1], x);
+                    escribirCruce(os, a, b, x);
+                    hecho += (long) x * B;
+                    av.hecho(hecho / B);
+                }
             }
         } catch (Exception e) {
             salida.delete();

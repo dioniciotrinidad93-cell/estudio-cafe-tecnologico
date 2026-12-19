@@ -349,6 +349,9 @@ public class MainActivity extends Activity {
     private boolean vdLigeroAuto = true;
     private int vdFiltro = 0; // filtro de color de todas las imágenes, ver Video.NOMBRES_FILTRO
     private int vdVineta = 0; // viñeta que oscurece los bordes, ver Video.NOMBRES_VINETA
+    /** Versión 2.9 (sugerencia de Val, de Venezuela): una foto de fondo fija para todo el video. */
+    private Uri vdFondoFijo = null;
+    private String vdFondoFijoNombre = "";
 
     // Convertir un video en audio (sugerencia de Leo, de México)
     private Uri eaVideoUri;
@@ -1418,6 +1421,7 @@ public class MainActivity extends Activity {
         botonRecuperar();
         boton("Describir una imagen y hacerle preguntas", () -> entrar(this::dsInicio, this::dsManual));
         boton("Cambiar el fondo de una foto de perfil", () -> entrar(this::fpInicio, this::fpManual));
+        boton("Juntar a dos personas en una foto", () -> entrar(this::mjInicio, this::mjManual));
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
         boton("Convertir un video en audio", () -> entrar(this::eaInicio, this::eaManual));
         boton("Recortar un video", () -> entrar(this::rvInicio, this::rvManual));
@@ -1798,6 +1802,8 @@ public class MainActivity extends Activity {
             vdCambios.clear();
             vdProyecto = "";
             vdZoomGlobal = 0;
+            vdFondoFijo = null;
+            vdFondoFijoNombre = "";
             vdAgregar(uris, seguir);
         });
         boton("Volver al menú", this::mostrarMenu);
@@ -2694,6 +2700,9 @@ public class MainActivity extends Activity {
                 t += " Empieza en " + vdMomento(i == 0 ? 0 : vdCambios.get(i - 1)) + ".";
             }
             t += Video.textoMovimiento(im.zoom);
+            if (im.encuadre >= 0 && im.encuadre < Video.NOMBRES_ENCUADRE.length) {
+                t += " Encuadre propio: " + Video.NOMBRES_ENCUADRE[im.encuadre] + ".";
+            }
             if (im.descripcion != null && !im.descripcion.isEmpty()) t += " Tiene descripción.";
             if (im.rotulo != null && !im.rotulo.trim().isEmpty()) t += " Tiene texto.";
             String av = im.aviso();
@@ -2769,13 +2778,15 @@ public class MainActivity extends Activity {
         final int encuadre = vdEncuadre;
         final int filtro = vdFiltro;
         final int vineta = vdVineta;
+        final Uri fondoFijo = vdFondoFijo;
         final int id = pantallaId;
         new Thread(() -> {
             String t;
             Bitmap b = null;
             try {
                 t = Video.comoQuedaTexto(im, formato, ligero);
-                b = Video.vistaImagen(this, im, formato, ligero, encuadre, filtro, vineta);
+                b = Video.vistaImagen(this, im, formato, ligero, encuadre, filtro, vineta,
+                        fondoFijo);
             } catch (Throwable e) {
                 Registro.error("revisar el texto de una imagen", e);
                 t = "No pude preparar la vista previa. " + textoError(e);
@@ -2808,6 +2819,7 @@ public class MainActivity extends Activity {
         final int encuadre = vdEncuadre;
         final int filtro = vdFiltro;
         final int vineta = vdVineta;
+        final Uri fondoFijo = vdFondoFijo;
         final File jpg = cache("imagen_texto_vista.jpg");
         final String[] resultado = new String[1];
         trabajar("Describiendo cómo queda el texto",
@@ -2815,7 +2827,7 @@ public class MainActivity extends Activity {
                 (p, c) -> {
                     try {
                         Bitmap b = Video.vistaImagen(this, im, formato, ligero, encuadre, filtro,
-                                vineta);
+                                vineta, fondoFijo);
                         try (FileOutputStream os = new FileOutputStream(jpg)) {
                             b.compress(Bitmap.CompressFormat.JPEG, 90, os);
                         }
@@ -2988,6 +3000,11 @@ public class MainActivity extends Activity {
                 + "encima, usando tu clave. Usa una solicitud del cupo de tu clave. La explicación de "
                 + "arriba se actualiza sola cada vez que cambias el texto o su estilo.");
         actualizar.run();
+        encabezado("Encuadre");
+        texto("Por defecto esta imagen usa el encuadre general. Si es más vertical u horizontal que "
+                + "las demás, elige aquí cómo acomodarla solo a ella.");
+        ciclo("Encuadre de esta imagen", Video.NOMBRES_ENCUADRE_FOTO, () -> im.encuadre + 1,
+                v -> im.encuadre = v - 1);
         encabezado("Zoom");
         ciclo("Zoom de esta imagen", Video.NOMBRES_ZOOM, () -> im.zoom, v -> im.zoom = v);
         if (vdPersonal) {
@@ -3080,10 +3097,56 @@ public class MainActivity extends Activity {
                 + MODOS_CORTOS[modoRecomendado()] + ".";
     }
 
+    private String vdFondoFijoTexto() {
+        return vdFondoFijo == null ? "No hay foto de fondo: se usa el fondo del encuadre."
+                : "Foto de fondo: " + vdFondoFijoNombre + ". Se queda quieta detrás de todas las "
+                + "imágenes.";
+    }
+
+    /**
+     * Versión 2.9 (sugerencia de Val, de Venezuela): una sola foto de fondo, fija, y las demás fotos
+     * pasando por encima.
+     */
+    private void vdBloqueFondoFijo() {
+        encabezado("Foto de fondo fija");
+        texto("Opcional. Elige una foto que se quede quieta detrás de todo el video, y las demás "
+                + "imágenes pasarán por encima. Para que el fondo se vea, las imágenes que pasan "
+                + "encima deben tener el encuadre de imagen completa (con fondo borroso o con "
+                + "barras negras); las que rellenan todo el cuadro la tapan.");
+        final TextView estado = texto(vdFondoFijoTexto());
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        final Button[] elegir = new Button[1];
+        elegir[0] = boton(vdFondoFijo == null ? "Elegir la foto de fondo" : "Cambiar la foto de fondo",
+                () -> elegirOrigenImagenes(false, uris -> {
+                    Uri u = uris.get(0);
+                    vdFondoFijo = u;
+                    vdFondoFijoNombre = nombreDe(u);
+                    estado.setText(vdFondoFijoTexto());
+                    elegir[0].setText("Cambiar la foto de fondo");
+                    aviso("Foto de fondo elegida: " + vdFondoFijoNombre + ".");
+                    guia("Foto de fondo elegida: " + vdFondoFijoNombre + ".");
+                }));
+        boton("Quitar la foto de fondo", () -> {
+            if (vdFondoFijo == null) {
+                aviso("No hay foto de fondo que quitar.");
+                return;
+            }
+            vdFondoFijo = null;
+            vdFondoFijoNombre = "";
+            estado.setText(vdFondoFijoTexto());
+            elegir[0].setText("Elegir la foto de fondo");
+            aviso("Quité la foto de fondo.");
+        });
+    }
+
     private void vdBloqueFormato() {
         ciclo("Tamaño del video", Video.NOMBRES_FORMATO, () -> vdFormato, v -> vdFormato = v);
         ciclo("Encuadre de las imágenes", Video.NOMBRES_ENCUADRE, () -> vdEncuadre,
                 v -> vdEncuadre = v);
+        texto("El encuadre de arriba vale para todas las imágenes. Si mezclas fotos verticales y "
+                + "horizontales, en las opciones de cada imagen puedes darle a una su propio "
+                + "encuadre.");
+        vdBloqueFondoFijo();
         texto("Si tu teléfono se pone lento, se calienta o la aplicación se cierra al crear el "
                 + "video, usa un modo ligero: baja el tamaño del video y los cuadros por "
                 + "segundo de los movimientos, así se crea más rápido y gasta menos memoria, a "
@@ -3305,6 +3368,7 @@ public class MainActivity extends Activity {
         final int ligero = vdModo();
         final int filtro = vdFiltro;
         final int vineta = vdVineta;
+        final Uri fondoFijo = vdFondoFijo;
         final boolean trans = vdTrans && imagenes.size() > 1 && !sinAudio;
         final int tipo = vdTransTipo;
         final int vol = vdTransVol;
@@ -3328,8 +3392,8 @@ public class MainActivity extends Activity {
                         fin.delete();
                         if (sinAudio) {
                             Video.crear(this, imagenes, dur, null, total, formato, encuadre, flash,
-                                    transVis, transVisDur, ligero, filtro, vineta, fin, solo,
-                                    escalar(p, 0, 98), c);
+                                    transVis, transVisDur, ligero, filtro, vineta, fondoFijo, fin,
+                                    solo, escalar(p, 0, 98), c);
                             resultado[0] = Audio.guardar(this, fin, nombre, "video/mp4", true);
                             p.porcentaje(100);
                             return;
@@ -3359,7 +3423,7 @@ public class MainActivity extends Activity {
                         }
                         Audio.pcmAM4a(origen, m4a, escalar(p, ini + (trans ? 4 : 0), ini + 8), c);
                         Video.crear(this, imagenes, dur, m4a, total, formato, encuadre, flash,
-                                transVis, transVisDur, ligero, filtro, vineta, fin, solo,
+                                transVis, transVisDur, ligero, filtro, vineta, fondoFijo, fin, solo,
                                 escalar(p, ini + 8, 98), c);
                         resultado[0] = Audio.guardar(this, fin, nombre, "video/mp4", true);
                         p.porcentaje(100);
@@ -3393,6 +3457,8 @@ public class MainActivity extends Activity {
             vdCambios.clear();
             vdProyecto = "";
             vdZoomGlobal = 0;
+            vdFondoFijo = null;
+            vdFondoFijoNombre = "";
             empezar(this::vdInicio, this::vdManual);
         });
         boton("Volver al menú", this::mostrarMenu);
@@ -8137,6 +8203,8 @@ public class MainActivity extends Activity {
         j.put("fragFin", vdAudioPcm != null && vdFrag.activo() ? vdFrag.fin / (double) Audio.HZ : 0);
         j.put("formato", vdFormato);
         j.put("encuadre", vdEncuadre);
+        j.put("fondoFijo", vdFondoFijo != null ? vdFondoFijo.toString() : "");
+        j.put("fondoFijoNombre", vdFondoFijoNombre == null ? "" : vdFondoFijoNombre);
         j.put("personal", vdPersonal);
         j.put("sync", vdSync);
         JSONArray cambios = new JSONArray();
@@ -8165,6 +8233,7 @@ public class MainActivity extends Activity {
             o.put("nitidez", im.nitidez);
             o.put("seg", im.seg);
             o.put("zoom", im.zoom);
+            o.put("encuadre", im.encuadre);
             o.put("descripcion", im.descripcion == null ? "" : im.descripcion);
             o.put("rotulo", im.rotulo == null ? "" : im.rotulo);
             o.put("rotuloPos", im.rotuloPos);
@@ -8272,6 +8341,7 @@ public class MainActivity extends Activity {
                 im.nitidez = o.optDouble("nitidez", -1);
                 im.seg = entre(o.optInt("seg", 0), 0, 3600);
                 im.zoom = entre(o.optInt("zoom", 0), 0, Video.ZOOM_ULTIMO);
+                im.encuadre = entre(o.optInt("encuadre", -1), -1, Video.NOMBRES_ENCUADRE.length - 1);
                 im.descripcion = o.optString("descripcion", "");
                 im.rotulo = o.optString("rotulo", "");
                 im.rotuloPos = entre(o.optInt("rotuloPos", 2), 0, 2);
@@ -8289,6 +8359,19 @@ public class MainActivity extends Activity {
             vdImagenes.addAll(nuevas);
             vdFormato = entre(j.optInt("formato", 0), 0, Video.TAMANOS.length - 1);
             vdEncuadre = entre(j.optInt("encuadre", 1), 0, Video.NOMBRES_ENCUADRE.length - 1);
+            // La foto de fondo fija (versión 2.9): si ya no se puede abrir, el proyecto sigue sin ella.
+            vdFondoFijo = null;
+            vdFondoFijoNombre = "";
+            final String fondoTxt = j.optString("fondoFijo", "");
+            if (!fondoTxt.isEmpty()) {
+                Uri fu = Uri.parse(fondoTxt);
+                if (legible(fu)) {
+                    vdFondoFijo = fu;
+                    vdFondoFijoNombre = j.optString("fondoFijoNombre", "foto de fondo");
+                } else {
+                    faltan[0]++;
+                }
+            }
             vdPersonal = j.optBoolean("personal", false);
             vdSync = j.optBoolean("sync", false);
             vdCambios.clear();
@@ -11899,7 +11982,7 @@ public class MainActivity extends Activity {
                                 Audio.recortarPcm(pEntero, pDespues, mX, marcos, null, c);
                                 audios.add(pDespues);
                             }
-                            Edicion.unir(audios, 0, pJunto, null, c);
+                            Edicion.unir(audios, 0, pJunto, null, c, false);
                             Audio.pcmAM4a(pJunto, m4a, escalar(p, 70, 85), c);
                             double queda = pJunto.length() / (double) Audio.BYTES_MARCO / Audio.HZ;
                             Video.unirConAudio(this, Uri.fromFile(fJunto), m4a, giro, queda, fSalida,
@@ -15678,6 +15761,234 @@ public class MainActivity extends Activity {
         fpBloqueFondo(this::fpManual);
         encabezado("Revisar y guardar");
         fpBloqueRevisar(this::fpManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // JUNTAR A DOS PERSONAS EN UNA FOTO (versión 2.9, sugerencia del Lunático Oficial)
+    // =====================================================================
+
+    private Uri mjPrimera;
+    private Uri mjSegunda;
+    private Uri mjFondo;
+    private int mjLado = 0;
+    private int mjTamano = 2;
+    private int mjBorroso = 0;
+    private String mjNombreSalida = "Foto de dos personas";
+
+    private Montaje.Resultado mjComponer() throws Exception {
+        return Montaje.componer(this, mjPrimera, mjSegunda, mjTamano, mjLado == 0, mjFondo,
+                mjBorroso);
+    }
+
+    private void mjBloqueFoto(final boolean primera, final Runnable refrescar) {
+        Uri u = primera ? mjPrimera : mjSegunda;
+        String cual = primera ? "primera" : "segunda";
+        texto(u == null ? "Todavía no elegiste la " + cual + " foto."
+                : "La " + cual + " foto: " + nombreDe(u) + ".");
+        boton(u == null ? "Elegir la " + cual + " foto" : "Cambiar la " + cual + " foto", () ->
+                elegirOrigenImagenes(false, uris -> {
+                    if (primera) mjPrimera = uris.get(0);
+                    else mjSegunda = uris.get(0);
+                    refrescar.run();
+                }));
+    }
+
+    private void mjBloqueAjustes(final Runnable refrescar) {
+        ciclo("Lado", Montaje.NOMBRES_LADO, () -> mjLado, v -> mjLado = v);
+        ciclo("Tamaño", Montaje.NOMBRES_TAMANO, () -> mjTamano, v -> mjTamano = v);
+        texto(mjFondo == null ? "Fondo: borroso, con los colores de una de tus fotos. Si quieres, "
+                + "elige una foto de fondo."
+                : "Foto de fondo: " + nombreDe(mjFondo) + ".");
+        if (mjFondo == null) {
+            ciclo("Fondo borroso", Montaje.NOMBRES_FONDO_BORROSO, () -> mjBorroso, v -> mjBorroso = v);
+        }
+        boton(mjFondo == null ? "Elegir una foto de fondo" : "Cambiar la foto de fondo", () ->
+                elegirOrigenImagenes(false, uris -> {
+                    mjFondo = uris.get(0);
+                    refrescar.run();
+                }));
+        if (mjFondo != null) {
+            boton("Quitar la foto de fondo", () -> {
+                mjFondo = null;
+                refrescar.run();
+            });
+        }
+    }
+
+    private void mjBloqueRevisar(final Runnable volverAqui) {
+        if (mjPrimera == null || mjSegunda == null) {
+            texto("Elige las dos fotos para poder continuar.");
+            return;
+        }
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        final ImageView vista = new ImageView(this);
+        boton("Revisar cómo queda", () -> mjRevisar(estado, vista));
+        vista.setAdjustViewBounds(true);
+        vista.setMaxHeight(dp(320));
+        vista.setContentDescription("Vista previa de la foto con las dos personas");
+        contenido.addView(vista, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        boton("Describir cómo queda con Gemini", () -> conClave(() -> mjDescribir(volverAqui),
+                volverAqui));
+        texto("Las personas se recortan dentro de tu teléfono. Solo si pides la descripción se envía "
+                + "el resultado a Google, con tu clave.");
+        final EditText nombre = campoNombre("Nombre de la foto", mjNombreSalida);
+        boton("Guardar la foto", () -> {
+            mjNombreSalida = nombre.getText().toString();
+            mjGuardar(volverAqui);
+        });
+    }
+
+    private void mjRevisar(final TextView estado, final ImageView vista) {
+        final int id = pantallaId;
+        estado.setText("Recortando a las dos personas, un momento.");
+        new Thread(() -> {
+            String t;
+            Bitmap b = null;
+            try {
+                Montaje.Resultado r = mjComponer();
+                t = r.explicacion;
+                b = r.imagen;
+            } catch (Throwable ex) {
+                Registro.error("juntar a dos personas", ex);
+                t = textoError(ex);
+            }
+            final String s = t;
+            final Bitmap listo = b;
+            runOnUiThread(() -> {
+                if (id != pantallaId) return;
+                estado.setText(s);
+                if (listo != null) {
+                    vista.setImageBitmap(listo);
+                    vista.setContentDescription("Vista previa. " + s);
+                }
+            });
+        }).start();
+    }
+
+    private void mjDescribir(final Runnable volverAqui) {
+        final String clave = claveGemini();
+        final int idioma = prefs.getInt("desc_idioma", 0);
+        final File jpg = cache("montaje_vista.jpg");
+        final String[] resultado = new String[2];
+        trabajar("Describiendo cómo queda",
+                "Estoy preparando la foto y enviándola a Gemini. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        Montaje.Resultado r = mjComponer();
+                        resultado[1] = r.explicacion;
+                        try (FileOutputStream os = new FileOutputStream(jpg)) {
+                            r.imagen.compress(Bitmap.CompressFormat.JPEG, 90, os);
+                        }
+                        r.imagen.recycle();
+                        p.porcentaje(40);
+                        resultado[0] = Gemini.describirRecorte(this, Uri.fromFile(jpg), clave,
+                                Gemini.orden(clave, true), idioma, c);
+                        p.porcentaje(100);
+                    } finally {
+                        jpg.delete();
+                    }
+                },
+                () -> {
+                    nuevaPantalla("Así queda la foto", volverAqui);
+                    TextView t = texto(resultado[0]);
+                    texto(resultado[1]);
+                    boton("Guardar la foto", () -> mjGuardar(volverAqui));
+                    boton("Cambiar las fotos o los ajustes", volverAqui);
+                    enfocarVista(t);
+                }, volverAqui);
+    }
+
+    private void mjGuardar(final Runnable volverAqui) {
+        final String nombre = nombreArchivo(mjNombreSalida, "Foto de dos personas") + ".jpg";
+        final Uri[] uri = new Uri[1];
+        final String[] como = new String[1];
+        trabajar("Guardando la foto", "Estoy juntando a las dos personas. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    Montaje.Resultado r = mjComponer();
+                    como[0] = r.explicacion;
+                    p.porcentaje(60);
+                    uri[0] = FondoPerfil.guardar(this, r.imagen, nombre);
+                    r.imagen.recycle();
+                    p.porcentaje(100);
+                },
+                () -> {
+                    final String guardado = Audio.nombreGuardado(this, uri[0], nombre);
+                    nuevaPantalla("Foto guardada", this::mostrarMenu);
+                    String t = "Tu foto se guardó en la carpeta Imágenes, dentro de la carpeta "
+                            + Audio.CARPETA + ", con el nombre " + guardado + ". " + como[0]
+                            + " Recuerda que es un montaje: si la compartes, avisa que las dos "
+                            + "personas no estaban juntas en la foto original.";
+                    texto(t);
+                    guia("Listo. " + t);
+                    boton("Ver la foto", () -> abrirArchivo(uri[0], "image/jpeg"));
+                    boton("Compartir la foto", () -> compartir(uri[0], "image/jpeg"));
+                    boton("Probar con otros ajustes", () ->
+                            empezar(this::mjPasoAjustes, this::mjManual));
+                    boton("Volver al menú", this::mostrarMenu);
+                }, volverAqui);
+    }
+
+    private void mjInicio() {
+        nuevaPantalla("Juntar a dos personas en una foto", this::mostrarMenu);
+        String t = "Vamos a juntar a dos personas en una sola foto, por ejemplo para aparecer junto a "
+                + "alguien que no está contigo. Cada persona se recorta de su propia foto y las dos se "
+                + "colocan una al lado de la otra. Es un montaje, no una foto real: hazlo solo con el "
+                + "permiso de la otra persona. Funciona mejor con fotos de una sola persona, de frente "
+                + "y con buena luz. Te guiaré en cuatro pasos: la primera foto, la segunda, los "
+                + "ajustes, y revisar y guardar.";
+        texto(t);
+        guia(t);
+        boton("Comenzar", this::mjPasoPrimera);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void mjPasoPrimera() {
+        nuevaPantalla("Paso 1: la primera foto", this::mjInicio);
+        guia("Elige la primera foto, por ejemplo la tuya.");
+        mjBloqueFoto(true, this::mjPasoPrimera);
+        if (mjPrimera != null) boton("Siguiente: la segunda foto", this::mjPasoSegunda);
+        boton("Atrás", this::mjInicio);
+    }
+
+    private void mjPasoSegunda() {
+        nuevaPantalla("Paso 2: la segunda foto", this::mjPasoPrimera);
+        guia("Elige la foto de la otra persona.");
+        mjBloqueFoto(false, this::mjPasoSegunda);
+        if (mjSegunda != null) boton("Siguiente: ajustes", this::mjPasoAjustes);
+        boton("Atrás", this::mjPasoPrimera);
+    }
+
+    private void mjPasoAjustes() {
+        nuevaPantalla("Paso 3: ajustes", this::mjPasoSegunda);
+        guia("Elige de qué lado va cada persona, su tamaño y el fondo. Si no cambias nada, queda bien.");
+        mjBloqueAjustes(this::mjPasoAjustes);
+        if (mjPrimera != null && mjSegunda != null) {
+            boton("Siguiente: revisar y guardar", this::mjPasoGuardar);
+        }
+        boton("Atrás", this::mjPasoSegunda);
+    }
+
+    private void mjPasoGuardar() {
+        nuevaPantalla("Paso 4: revisar y guardar", this::mjPasoAjustes);
+        guia("Último paso. Revisa cómo queda y guarda la foto.");
+        mjBloqueRevisar(this::mjPasoGuardar);
+        boton("Atrás", this::mjPasoAjustes);
+    }
+
+    private void mjManual() {
+        nuevaPantalla("Dos personas en una foto, modo manual", this::mostrarMenu);
+        texto("Es un montaje: hazlo solo con el permiso de la otra persona.");
+        encabezado("Primera foto");
+        mjBloqueFoto(true, this::mjManual);
+        encabezado("Segunda foto");
+        mjBloqueFoto(false, this::mjManual);
+        encabezado("Ajustes");
+        mjBloqueAjustes(this::mjManual);
+        encabezado("Revisar y guardar");
+        mjBloqueRevisar(this::mjManual);
         boton("Volver al menú", this::mostrarMenu);
     }
 
