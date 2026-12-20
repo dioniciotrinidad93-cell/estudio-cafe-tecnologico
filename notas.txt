@@ -1,1 +1,1 @@
-Versión 2.9: se quita el microcorte al unir audios, foto de fondo fija para el video con imágenes, encuadre propio para cada foto y juntar a dos personas en una sola foto.
+Versión 2.10: nuevo taller de video, pasar un video de vertical a horizontal, y más claras las opciones de movimiento en el video con imágenes. Aviso: habrá funciones poco recomendables para teléfonos con poca memoria, y próximamente saldrá una versión ligera de la aplicación.

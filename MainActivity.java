@@ -1424,6 +1424,8 @@ public class MainActivity extends Activity {
         boton("Juntar a dos personas en una foto", () -> entrar(this::mjInicio, this::mjManual));
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
         boton("Convertir un video en audio", () -> entrar(this::eaInicio, this::eaManual));
+        boton("Taller de video: varios cambios seguidos a un video", () ->
+                entrar(this::twInicio, this::twInicio));
         boton("Recortar un video", () -> entrar(this::rvInicio, this::rvManual));
         boton("Poner una foto en un tramo de un video", () -> entrar(this::fvInicio, this::fvManual));
         boton("Describir un video y hacerle preguntas", () -> entrar(this::dxInicio, this::dxManual));
@@ -1431,7 +1433,8 @@ public class MainActivity extends Activity {
         boton("Duplicar un fragmento de un video", () -> entrar(this::dqInicio, this::dqManual));
         boton("Cambiar el fondo detrás de la persona en un video", () ->
                 entrar(this::fdvInicio, this::fdvManual));
-        boton("Pasar un video horizontal a vertical", () -> entrar(this::hvInicio, this::hvManual));
+        boton("Pasar un video de horizontal a vertical, o de vertical a horizontal", () ->
+                entrar(this::hvInicio, this::hvManual));
         boton("Poner texto sobre un video", () -> entrar(this::txInicio, this::txManual));
         boton("Subtítulos automáticos para un video", () -> entrar(this::sbInicio, this::sbManual));
         boton("Cambiar la velocidad de un video", () -> entrar(this::svInicio, this::svManual));
@@ -3005,8 +3008,11 @@ public class MainActivity extends Activity {
                 + "las demás, elige aquí cómo acomodarla solo a ella.");
         ciclo("Encuadre de esta imagen", Video.NOMBRES_ENCUADRE_FOTO, () -> im.encuadre + 1,
                 v -> im.encuadre = v - 1);
-        encabezado("Zoom");
-        ciclo("Zoom de esta imagen", Video.NOMBRES_ZOOM, () -> im.zoom, v -> im.zoom = v);
+        encabezado("Zoom y movimiento");
+        texto("Además del zoom, la imagen puede deslizarse hacia la izquierda, la derecha, arriba o "
+                + "abajo. Toca el botón varias veces para ir pasando por todas las opciones.");
+        ciclo("Zoom o movimiento de esta imagen", Video.NOMBRES_ZOOM, () -> im.zoom,
+                v -> im.zoom = v);
         if (vdPersonal) {
             encabezado("Duración");
             final TextView t = texto("Duración de esta imagen: " + vdSegDe(idx) + " segundos.");
@@ -3202,7 +3208,9 @@ public class MainActivity extends Activity {
 
     private void vdBloqueEfectos(final Runnable refrescar) {
         encabezado("Zoom y movimiento");
-        texto("El zoom acerca o aleja suavemente la imagen hacia el centro mientras dura. El "
+        texto("Toca el botón varias veces para pasar por todas las opciones: acercar, alejar, "
+                + "deslizar hacia un lado o hacia arriba y abajo, o que cada imagen tenga uno distinto. "
+                + "El zoom acerca o aleja suavemente la imagen hacia el centro mientras dura. El "
                 + "deslizamiento la pasea de un lado a otro, o de arriba abajo, mientras se ve. Se "
                 + "crea con la mejor calidad posible, así que el video tarda bastante más en "
                 + "exportarse. También puedes dar un movimiento a una sola imagen: tócala en la "
@@ -3857,13 +3865,15 @@ public class MainActivity extends Activity {
         texto(t);
         guia(t);
         vdBloqueDuracion(this::vdPasoDuracion);
-        boton("Siguiente: zoom, transiciones, filtros y destello", this::vdPasoEfectos);
+        boton("Siguiente: zoom y movimiento, transiciones, filtros y destello", this::vdPasoEfectos);
         boton("Atrás", this::vdPasoFormato);
     }
 
     private void vdPasoEfectos() {
-        nuevaPantalla("Paso 5: zoom, transiciones, filtros y destello", this::vdPasoDuracion);
-        String t = "Adornos opcionales. El zoom da movimiento a las imágenes. El sonido de "
+        nuevaPantalla("Paso 5: zoom y movimiento, transiciones, filtros y destello", this::vdPasoDuracion);
+        String t = "Adornos opcionales. El zoom y el deslizamiento dan movimiento a las imágenes: en "
+                + "Movimiento en todas las imágenes toca el botón varias veces para ver todas las "
+                + "opciones. El sonido de "
                 + "transición marca el momento exacto en que pasa de una imagen a la siguiente. La "
                 + "transición visual, como un fundido o un deslizamiento, hace que el cambio se vea "
                 + "suave. El filtro de color y la viñeta cambian el aspecto de todas las "
@@ -6276,7 +6286,7 @@ public class MainActivity extends Activity {
         "Fondo de foto: cambia lo que está detrás de ti en una foto de perfil.",
         "Describir un video: cuenta con Gemini lo que se ve en un video y responde preguntas.",
         "Dividir un video: lo parte en trozos de la duración que elijas.",
-        "Video vertical: pasa un video horizontal a vertical.",
+        "Video vertical: pasa un video horizontal a vertical, o uno vertical a horizontal.",
         "Desvanecer un audio: el sonido entra poco a poco al inicio y se apaga poco a poco al final.",
         "Lista de videos: muestra los videos del teléfono, todos o por carpetas.",
         "Quitar silencios: recorta las pausas largas de un audio, deja una pausa corta y escuchas "
@@ -11309,6 +11319,36 @@ public class MainActivity extends Activity {
     private int tlFormato = 0;
     private String tlNombreSalida = "";
     private Marcas tlMarcas;
+    // Taller de video (versión 2.10, sugerencia de Camila, de Argentina): el mismo taller, con un video.
+    private Uri tlVideo;
+    private Video.Info tlVideoInfo;
+    private long tlOffUs = 0; // dónde empieza el audio actual, en el tiempo del video original
+    private double tlVel = 1; // cuántas veces más rápido que el original va el audio actual
+    private long tlAntOffUs = 0;
+    private double tlAntVel = 1;
+    private long tlPendOff = 0;
+    private double tlPendVel = 1;
+
+    private void tlLimpiar() {
+        if (tlAct != null && !tlAct.equals(tlOrig)) tlAct.delete();
+        if (tlAnt != null && !tlAnt.equals(tlOrig)) tlAnt.delete();
+        if (tlOrig != null) tlOrig.delete();
+        tlOrig = null;
+        tlAct = null;
+        tlAnt = null;
+        tlVideo = null;
+        tlVideoInfo = null;
+        tlOffUs = 0;
+        tlVel = 1;
+        tlAntOffUs = 0;
+        tlAntVel = 1;
+        tlPendOff = 0;
+        tlPendVel = 1;
+        tlMarcas = null;
+        tlCambios.clear();
+        tlUltimoCambio = "";
+        tlAviso = "";
+    }
 
     private long tlMarcos() {
         return tlAct == null ? 0 : tlAct.length() / Audio.BYTES_MARCO;
@@ -11328,8 +11368,48 @@ public class MainActivity extends Activity {
         if (f != null && !f.equals(tlOrig) && !f.equals(tlAct) && !f.equals(tlAnt)) f.delete();
     }
 
+    private void twInicio() {
+        nuevaPantalla("Taller de video", this::mostrarMenu);
+        if (tlVideo == null) tlLimpiar();
+        if (tlAct != null && tlAct.exists()) {
+            tlPantalla();
+            return;
+        }
+        String t = "El taller de video te deja aplicar varios cambios seguidos a un mismo video, sin "
+                + "guardar una copia después de cada uno: volumen, tono, reducir el ruido, desvanecer, "
+                + "conservar solo un fragmento y cambiar la velocidad. Eliges el video una sola vez, "
+                + "vas aplicando cambios en el orden que quieras, y guardas un solo archivo al final. "
+                + "La imagen no se vuelve a comprimir. Para quitar silencios o cortar un fragmento del "
+                + "medio, usa por ahora el taller de audio o las otras funciones de video.";
+        texto(t);
+        guia(t);
+        boton("Elegir el video", () -> elegirVideo((u, i) -> twCargar(u, nombreDe(u), i), this::twInicio));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void twCargar(final Uri u, final String nombre, final Video.Info info) {
+        if (!info.audio) {
+            mostrarError("Este video no tiene sonido, así que no hay nada que cambiar con el taller.",
+                    this::twInicio);
+            return;
+        }
+        final File original = cache("taller_orig.pcm");
+        leerSonido(u, info, original, () -> {
+            tlLimpiar();
+            tlOrig = original;
+            tlAct = original;
+            tlVideo = u;
+            tlVideoInfo = info;
+            tlNombre = nombre;
+            String base = sinExtension(nombre);
+            tlNombreSalida = base.isEmpty() ? "Video editado" : base + " editado";
+            tlPantalla();
+        }, this::twInicio);
+    }
+
     private void tlInicio() {
         nuevaPantalla("Taller de audio", this::mostrarMenu);
+        if (tlVideo != null) tlLimpiar();
         if (tlAct != null && tlAct.exists()) {
             tlPantalla();
             return;
@@ -11354,6 +11434,10 @@ public class MainActivity extends Activity {
             tlOrig = original;
             tlAct = original;
             tlAnt = null;
+            tlVideo = null;
+            tlVideoInfo = null;
+            tlOffUs = 0;
+            tlVel = 1;
             tlCambios.clear();
             tlUltimoCambio = "";
             tlAviso = "";
@@ -11366,8 +11450,9 @@ public class MainActivity extends Activity {
 
     /** La pantalla central del taller: lo que llevas hecho y todos los cambios posibles. */
     private void tlPantalla() {
-        nuevaPantalla("Taller de audio", this::mostrarMenu);
-        final StringBuilder t = new StringBuilder("Audio: " + tlNombre + ". Ahora dura "
+        nuevaPantalla(tlVideo != null ? "Taller de video" : "Taller de audio", this::mostrarMenu);
+        final StringBuilder t = new StringBuilder((tlVideo != null ? "Video: " : "Audio: ") + tlNombre
+                + ". Ahora dura "
                 + duracion(tlMarcos()) + ".");
         if (tlCambios.isEmpty()) {
             t.append(" Todavía no le aplicaste ningún cambio.");
@@ -11382,8 +11467,9 @@ public class MainActivity extends Activity {
         resumen.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         guia(t.toString());
         encabezado("Aplicar un cambio");
-        boton("Recortar: conservar o quitar un fragmento", this::tlRecorte);
-        boton("Quitar los silencios largos", this::tlSilencios);
+        boton(tlVideo != null ? "Recortar: conservar un fragmento" : "Recortar: conservar o quitar un fragmento",
+                this::tlRecorte);
+        if (tlVideo == null) boton("Quitar los silencios largos", this::tlSilencios);
         boton("Reducir el ruido de fondo", this::tlRuido);
         boton("Cambiar el volumen", this::tlVolumen);
         boton("Cambiar la velocidad, conservando el tono", this::tlVelocidad);
@@ -11396,6 +11482,8 @@ public class MainActivity extends Activity {
                 File quitar = tlAct;
                 tlAct = tlAnt;
                 tlAnt = null;
+                tlOffUs = tlAntOffUs;
+                tlVel = tlAntVel;
                 tlBorrar(quitar);
                 if (!tlCambios.isEmpty()) tlCambios.remove(tlCambios.size() - 1);
                 tlUltimoCambio = "";
@@ -11413,6 +11501,8 @@ public class MainActivity extends Activity {
                                 if (tlAnt != null && !tlAnt.equals(tlOrig)) tlAnt.delete();
                                 tlAct = tlOrig;
                                 tlAnt = null;
+                                tlOffUs = 0;
+                                tlVel = 1;
                                 tlCambios.clear();
                                 tlUltimoCambio = "";
                                 tlAviso = "Volví al audio original.";
@@ -11421,9 +11511,15 @@ public class MainActivity extends Activity {
                             .setNegativeButton("Cancelar", null)
                             .show());
         }
-        boton("Guardar el audio", this::tlGuardar);
-        boton("Elegir otro audio", () -> elegirArchivo(PEDIDO_TALLER, "audio/*", false, uris ->
-                tlCargar(uris.get(0), nombreDe(uris.get(0)))));
+        if (tlVideo != null) {
+            boton("Guardar el video", this::tlGuardarVideo);
+            boton("Elegir otro video", () -> elegirVideo((u, i) -> twCargar(u, nombreDe(u), i),
+                    this::tlPantalla));
+        } else {
+            boton("Guardar el audio", this::tlGuardar);
+            boton("Elegir otro audio", () -> elegirArchivo(PEDIDO_TALLER, "audio/*", false, uris ->
+                    tlCargar(uris.get(0), nombreDe(uris.get(0)))));
+        }
         boton("Volver al menú", this::mostrarMenu);
     }
 
@@ -11457,6 +11553,10 @@ public class MainActivity extends Activity {
 
     private void tlAplicarConSalida(final String descripcion, String titulo, String detalle,
             final File entrada, final File salida, final TlOperacion op) {
+        final long pendOff = tlPendOff;
+        final double pendVel = tlPendVel;
+        tlPendOff = 0;
+        tlPendVel = 1;
         trabajar(titulo, detalle, (p, c) -> {
             salida.delete();
             try {
@@ -11471,6 +11571,10 @@ public class MainActivity extends Activity {
                 return;
             }
             File viejo = tlAnt;
+            tlAntOffUs = tlOffUs;
+            tlAntVel = tlVel;
+            tlOffUs += pendOff;
+            tlVel *= pendVel;
             tlAnt = tlAct;
             tlAct = salida;
             tlBorrar(viejo);
@@ -11561,6 +11665,7 @@ public class MainActivity extends Activity {
                 () -> tlMuestra(op, estado));
         boton("Aplicar este cambio", () -> {
             detenerVista();
+            tlPendVel = TL_VEL[tlVelOp];
             tlAplicarOp("velocidad: " + TL_VEL_TXT[tlVelOp], "Cambiando la velocidad",
                     "Estoy cambiando la velocidad del audio. Mantén la aplicación abierta.", op);
         });
@@ -11689,11 +11794,12 @@ public class MainActivity extends Activity {
                 return;
             }
             tlMarcas = null;
+            tlPendOff = Math.round(a * 1000000.0 / Audio.HZ * tlVel);
             tlAplicarOp("conservar de " + textoMomento(a) + " a " + textoMomento(b),
                     "Recortando el audio", "Estoy recortando el audio.",
                     (in, out, p, c) -> Audio.recortarPcm(in, out, a, b, p, c));
         });
-        boton("Quitar la selección y unir lo que queda", () -> {
+        if (tlVideo == null) boton("Quitar la selección y unir lo que queda", () -> {
             detenerEscucha();
             final long a = m.desde();
             final long b = m.hasta();
@@ -11746,6 +11852,87 @@ public class MainActivity extends Activity {
                     }, () -> tlResultado(resultado[0], nom, mime), this::tlGuardar);
         });
         boton("Atrás", this::tlPantalla);
+    }
+
+    private void tlGuardarVideo() {
+        nuevaPantalla("Taller: guardar el video", this::tlPantalla);
+        guia("Escribe el nombre y guarda el video con todos los cambios.");
+        texto("Se guarda una sola copia nueva del video con todos los cambios aplicados: "
+                + (tlCambios.isEmpty() ? "ninguno todavía" : tlCambios.size() + " cambios")
+                + ". La imagen no se vuelve a comprimir. Si recortaste, el inicio puede moverse un "
+                + "poco hasta el punto de corte del video.");
+        final EditText nombre = campoNombre("Nombre del video", tlNombreSalida);
+        boton("Guardar el video", () -> {
+            tlNombreSalida = nombre.getText().toString();
+            tlExportarVideo();
+        });
+        boton("Atrás", this::tlPantalla);
+    }
+
+    private void tlExportarVideo() {
+        final Uri video = tlVideo;
+        final int giro = tlVideoInfo.giro;
+        final File pcm = tlAct;
+        final long marcos = tlMarcos();
+        final long off = tlOffUs;
+        final double vel = tlVel;
+        final long origMarcos = tlOrig.length() / Audio.BYTES_MARCO;
+        final int cambios = tlCambios.size();
+        final String nom = nombreArchivo(tlNombreSalida, "Video editado") + ".mp4";
+        final File tmp = cache("taller_video.mp4");
+        final File tmpPcm = cache("taller_video_tramo.pcm");
+        final File m4a = cache("taller_video_audio.m4a");
+        final Uri[] resultado = new Uri[1];
+        final long[] inicioReal = {0};
+        trabajar("Guardando el video",
+                "Estoy aplicando los cambios y guardando el video. La imagen no se vuelve a comprimir. "
+                        + "Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        tmp.delete();
+                        tmpPcm.delete();
+                        m4a.delete();
+                        long ini = 0;
+                        long saltar = 0;
+                        if (off > 0) {
+                            ini = VideoEdicion.puntoDeCorte(this, video, off, true);
+                            double saltarUs = Math.max(0, ini - off);
+                            saltar = Math.round(saltarUs / vel * Audio.HZ / 1000000.0);
+                        }
+                        inicioReal[0] = ini;
+                        if (saltar >= marcos) {
+                            throw new Exception("El punto de corte del video queda después del final "
+                                    + "del tramo. Deshaz el último recorte y conserva un tramo más largo.");
+                        }
+                        long finUs = Long.MAX_VALUE;
+                        double finOrig = off + marcos * 1000000.0 / Audio.HZ * vel;
+                        double durOrig = origMarcos * 1000000.0 / Audio.HZ;
+                        if (finOrig < durOrig - 200000) finUs = Math.round(finOrig);
+                        File fuente = pcm;
+                        if (saltar > 0) {
+                            Audio.recortarPcm(pcm, tmpPcm, saltar, marcos, null, c);
+                            fuente = tmpPcm;
+                        }
+                        Audio.pcmAM4a(fuente, m4a, escalar(p, 0, 50), c);
+                        tmpPcm.delete();
+                        VideoEdicion.copiar(this, video, m4a, false, giro, ini, finUs, vel, tmp,
+                                escalar(p, 50, 95), c);
+                        resultado[0] = Audio.guardar(this, tmp, nom, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        tmp.delete();
+                        tmpPcm.delete();
+                        m4a.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nom,
+                        " Llevaba " + cambios + (cambios == 1 ? " cambio." : " cambios.")
+                                + (inicioReal[0] > 0 ? " El video empieza en "
+                                + textoMomento(inicioReal[0] * Audio.HZ / 1000000) + " del original."
+                                : ""),
+                        "Seguir editando este video en el taller, sin guardar otra copia",
+                        this::tlPantalla),
+                this::tlGuardarVideo);
     }
 
     private void tlResultado(final Uri uri, String nombre, final String mime) {
@@ -12836,7 +13023,7 @@ public class MainActivity extends Activity {
         "Poner una foto de la galería en un tramo del video, conservando el sonido.",
         "Dividir el video en partes de la duración que se elija, por ejemplo de 90 segundos para "
                 + "estados de WhatsApp.",
-        "Pasar un video horizontal a vertical.",
+        "Pasar un video horizontal a vertical, o uno vertical a horizontal.",
         "Convertir el video en solo audio.",
         "Poner una imagen fija al final del video, por ejemplo un logotipo o una despedida.",
         "Reducir el ruido de fondo del sonido del video, útil con voz hablada.",
@@ -13075,7 +13262,7 @@ public class MainActivity extends Activity {
     }
 
     // =====================================================================
-    // VIDEO HORIZONTAL A VERTICAL (versión 2.3)
+    // VIDEO HORIZONTAL A VERTICAL (versión 2.3) Y VERTICAL A HORIZONTAL (versión 2.10)
     // =====================================================================
 
     private static final String[] HV_MODOS = {
@@ -13083,6 +13270,13 @@ public class MainActivity extends Activity {
         "Llena la pantalla con la parte del centro; se cortan los lados",
         "Llena la pantalla con la parte izquierda",
         "Llena la pantalla con la parte derecha"};
+
+    /** Versión 2.10: las mismas cuatro formas, para pasar un video vertical a horizontal. */
+    private static final String[] HV_MODOS_H = {
+        "Se ve completo, al centro, con barras negras a los lados",
+        "Llena la pantalla con la parte del centro; se cortan arriba y abajo",
+        "Llena la pantalla con la parte de arriba",
+        "Llena la pantalla con la parte de abajo"};
 
     private Uri hvUri;
     private String hvNombre;
@@ -13097,9 +13291,11 @@ public class MainActivity extends Activity {
     }
 
     private void hvInicio() {
-        nuevaPantalla("Video horizontal a vertical", this::mostrarMenu);
-        String t = "Vamos a pasar un video horizontal a vertical, como se usa en los estados de "
-                + "WhatsApp y en los videos cortos.";
+        nuevaPantalla("Video horizontal a vertical, o vertical a horizontal", this::mostrarMenu);
+        String t = "Vamos a cambiar la orientación de un video. Si el video es horizontal, lo paso a "
+                + "vertical, como se usa en los estados de WhatsApp y en los videos cortos. Si es "
+                + "vertical, lo paso a horizontal, para verlo en una pantalla acostada. Yo detecto "
+                + "cuál es y te ofrezco la que corresponde.";
         texto(t);
         guia(t);
         boton("Elegir el video", () -> elegirVideo((u, i) -> hvAbrir(u, nombreDe(u), i),
@@ -13113,17 +13309,19 @@ public class MainActivity extends Activity {
     }
 
     private void hvPantalla() {
-        nuevaPantalla("Cómo quedará en vertical", this::mostrarMenu);
-        texto(textoVideo(hvNombre, hvInfo));
         boolean acostado = hvInfo.giro == 90 || hvInfo.giro == 270;
-        int ancho = acostado ? hvInfo.alto : hvInfo.ancho;
-        int alto = acostado ? hvInfo.ancho : hvInfo.alto;
-        if (ancho <= alto) {
-            String t = "Este video ya es vertical o cuadrado.";
+        final int ancho = acostado ? hvInfo.alto : hvInfo.ancho;
+        final int alto = acostado ? hvInfo.ancho : hvInfo.alto;
+        final boolean aHorizontal = alto > ancho;
+        nuevaPantalla(aHorizontal ? "Cómo quedará en horizontal" : "Cómo quedará en vertical",
+                this::mostrarMenu);
+        texto(textoVideo(hvNombre, hvInfo));
+        if (ancho == alto) {
+            String t = "Este video es cuadrado, así que no tiene una orientación que cambiar.";
             texto(t);
             guia(t);
-        } else {
-            guia("Elige cómo quieres que quede.");
+        } else if (!aHorizontal) {
+            guia("Este video es horizontal. Elige cómo quieres que quede en vertical.");
             ciclo("Cómo queda", HV_MODOS, () -> hvModo, v -> hvModo = v);
             int queda = (int) Math.round(100.0 * alto * 9 / 16 / ancho);
             texto("Si eliges llenar la pantalla, se conserva cerca del " + Math.min(100, queda)
@@ -13131,6 +13329,16 @@ public class MainActivity extends Activity {
             final EditText nombre = campoNombre("Nombre del video",
                     nombreArchivo(sinExtension(hvNombre), "Video") + " vertical");
             boton("Guardar el video vertical", () -> hvGuardar(nombre.getText().toString()));
+        } else {
+            guia("Este video es vertical. Elige cómo quieres que quede en horizontal.");
+            ciclo("Cómo queda", HV_MODOS_H, () -> hvModo, v -> hvModo = v);
+            int queda = (int) Math.round(100.0 * ancho * 9 / 16 / alto);
+            texto("Si eliges llenar la pantalla, se conserva cerca del " + Math.min(100, queda)
+                    + " por ciento del alto y lo demás se corta. Si prefieres que no se corte nada, "
+                    + "elige la primera forma: el video se ve completo, con barras negras a los lados.");
+            final EditText nombre = campoNombre("Nombre del video",
+                    nombreArchivo(sinExtension(hvNombre), "Video") + " horizontal");
+            boton("Guardar el video horizontal", () -> hvGuardar(nombre.getText().toString()));
         }
         boton("Elegir otro video", () -> elegirVideo((u, i) -> hvAbrir(u, nombreDe(u), i),
                 this::hvPantalla));
@@ -13141,17 +13349,28 @@ public class MainActivity extends Activity {
         final Uri video = hvUri;
         final Video.Info info = hvInfo;
         final int modo = hvModo;
-        final String nombre = nombreArchivo(escrito, "Video vertical") + ".mp4";
+        final boolean acostado = info.giro == 90 || info.giro == 270;
+        final boolean aHorizontal = (acostado ? info.ancho : info.alto)
+                > (acostado ? info.alto : info.ancho);
+        final String nombre = nombreArchivo(escrito,
+                aHorizontal ? "Video horizontal" : "Video vertical") + ".mp4";
         final File imagen = cache("hv_imagen.mp4");
         final File pcm = cache("hv_sonido.pcm");
         final File m4a = cache("hv_sonido.m4a");
         final File salida = cache("hv_salida.mp4");
         final Uri[] resultado = new Uri[1];
-        trabajar("Pasando el video a vertical", "Estoy rehaciendo la imagen. Con videos largos "
-                + "tarda bastante. Mantén la aplicación abierta.",
+        trabajar(aHorizontal ? "Pasando el video a horizontal" : "Pasando el video a vertical",
+                "Estoy rehaciendo la imagen. Con videos largos tarda bastante. Mantén la aplicación "
+                        + "abierta.",
                 (p, c) -> {
                     try {
-                        FotoEnVideo.aVertical(this, video, info, modo, imagen, escalar(p, 0, 85), c);
+                        if (aHorizontal) {
+                            FotoEnVideo.aHorizontal(this, video, info, modo, imagen,
+                                    escalar(p, 0, 85), c);
+                        } else {
+                            FotoEnVideo.aVertical(this, video, info, modo, imagen,
+                                    escalar(p, 0, 85), c);
+                        }
                         boolean copia = info.audio && VideoEdicion.audioCopiable(this, video);
                         File nuevo = null;
                         if (info.audio && !copia) {

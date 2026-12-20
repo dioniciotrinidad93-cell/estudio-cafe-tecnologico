@@ -1641,6 +1641,82 @@ final class FotoEnVideo {
         return m;
     }
 
+    // ---------- Video vertical a horizontal (versión 2.10, sugerencia de Val, de Venezuela) ----------
+
+    /**
+     * Escribe en temporal el video en horizontal (16 por 9), ya derecho. modo 0: el video completo, al
+     * centro, con barras negras a los lados; 1: llena la pantalla con el centro; 2: con la parte de
+     * arriba; 3: con la parte de abajo. No escribe el sonido.
+     */
+    static void aHorizontal(Context c, Uri video, Video.Info info, int modo, File temporal,
+            Audio.Progreso prog, Audio.Cancelado can) throws Exception {
+        final boolean acostado = acostado(info.giro);
+        final int[] base = tamanoBase(info, LADO_MAX);
+        final int vw = acostado ? base[1] : base[0];
+        final int vh = acostado ? base[0] : base[1];
+        if (vw >= vh) throw new Exception("Este video ya es horizontal o cuadrado.");
+        final int[] salida = Math.max(vw, vh) >= 1600
+                ? new int[] {1920, 1080} : new int[] {1280, 720};
+        recodificar(c, video, info, new long[0], (ow, oh) -> {
+            // El pintor trabaja con los planos tal como están grabados (sw por sh).
+            final int sw = base[0];
+            final int sh = base[1];
+            final int[] mapaY = mapaHorizontal(info.giro, sw, sh, vw, vh, ow, oh, modo);
+            final int[] mapaC = mapaHorizontal(info.giro, sw / 2, sh / 2, vw / 2, vh / 2,
+                    ow / 2, oh / 2, modo);
+            final Cuadro trabajo = new Cuadro(ow, oh);
+            return new Pintor() {
+                @Override
+                public int tramo(long pts) {
+                    return 0;
+                }
+
+                @Override
+                public Cuadro pintar(int tramo, Cuadro cuadro) {
+                    for (int i = 0; i < mapaY.length; i++) {
+                        trabajo.y[i] = mapaY[i] < 0 ? 16 : cuadro.y[mapaY[i]];
+                    }
+                    for (int i = 0; i < mapaC.length; i++) {
+                        trabajo.u[i] = mapaC[i] < 0 ? (byte) 128 : cuadro.u[mapaC[i]];
+                        trabajo.v[i] = mapaC[i] < 0 ? (byte) 128 : cuadro.v[mapaC[i]];
+                    }
+                    return trabajo;
+                }
+            };
+        }, salida, temporal, prog, can);
+    }
+
+    /**
+     * Para cada punto de la salida horizontal, de qué punto del plano grabado sale; -1 es barra negra.
+     * Igual que mapaVertical, pero lo que se mueve en los modos 2 y 3 es el lado de arriba o de abajo.
+     */
+    private static int[] mapaHorizontal(int giro, int sw, int sh, int vw, int vh, int ow, int oh,
+            int modo) {
+        double f = modo == 0 ? Math.min((double) ow / vw, (double) oh / vh)
+                : Math.max((double) ow / vw, (double) oh / vh);
+        double anchoVisto = vw * f;
+        double altoVisto = vh * f;
+        double x0 = (ow - anchoVisto) / 2;
+        double y0 = (oh - altoVisto) / 2;
+        if (modo == 2) y0 = 0;
+        if (modo == 3) y0 = oh - altoVisto;
+        int[] m = new int[ow * oh];
+        for (int y = 0; y < oh; y++) {
+            for (int x = 0; x < ow; x++) {
+                double px = (x + 0.5 - x0) / f;
+                double py = (y + 0.5 - y0) / f;
+                if (px < 0 || py < 0 || px >= vw || py >= vh) {
+                    m[y * ow + x] = -1;
+                    continue;
+                }
+                int[] o = aOrigenDesdeVisto(giro, (int) px, (int) py, sw, sh);
+                m[y * ow + x] = Math.max(0, Math.min(sh - 1, o[1])) * sw
+                        + Math.max(0, Math.min(sw - 1, o[0]));
+            }
+        }
+        return m;
+    }
+
     /**
      * Junta la imagen nueva con el sonido. Si audioM4a es null, copia el sonido AAC del propio video
      * original (si copiarOriginal), sin volver a comprimirlo; si no, usa ese archivo.
