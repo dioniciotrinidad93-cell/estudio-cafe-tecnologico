@@ -35,6 +35,8 @@ final class Transcribir {
         "Detectar el idioma automáticamente", "Español", "Inglés", "Portugués", "Francés"
     };
     private static final String[] IDIOMAS_TEXTO = {"", "español", "inglés", "portugués", "francés"};
+    /** Códigos de idioma para el modelo nuevo de transcripción. */
+    private static final String[] IDIOMAS_CODIGO = {"", "es-ES", "en-US", "pt-BR", "fr-FR"};
 
     /** En cuántas partes se mandará un audio de esa duración. */
     static int partesDe(long segundos) {
@@ -58,7 +60,7 @@ final class Transcribir {
      * que haya si algo falla a la mitad. Devuelve el texto completo.
      */
     static String transcribir(File pcm44, File mono, String clave, int idioma, boolean hablantes,
-            boolean tiempos, Audio.Progreso prog, Audio.Cancelado can, StringBuilder acumulado,
+            boolean tiempos, boolean nuevo, Audio.Progreso prog, Audio.Cancelado can, StringBuilder acumulado,
             java.util.function.Consumer<String> aviso) throws Exception {
         aMono16k(pcm44, mono, escalar(prog, 0, 10), can);
         long total = mono.length() / 2;
@@ -71,12 +73,19 @@ final class Transcribir {
             if (can != null && can.si()) throw new Audio.Cancelacion();
             short[] datos = leerMono(mono, lim[i], lim[i + 1]);
             byte[] bytes = aac ? codificarAac(datos) : aWav(datos);
-            JSONArray partes = new JSONArray();
-            partes.put(Gemini.texto(instruccion(idioma, hablantes, tiempos, i + 1, m, acumulado)));
-            partes.put(Gemini.datos(aac ? "audio/aac" : "audio/wav", bytes));
-            String t = limpiar(Gemini.generarContenidos(clave, modelos,
-                    new JSONArray().put(Gemini.turno("user", partes)), 240, can, aviso));
-            if (tiempos) t = sumarTiempos(t, lim[i] / HZ, total / HZ >= 3600);
+            String t;
+            if (nuevo) {
+                t = Gemini.transcribirNuevo(clave, aac ? "audio/aac" : "audio/wav", bytes,
+                        IDIOMAS_CODIGO[Math.max(0, Math.min(IDIOMAS_CODIGO.length - 1, idioma))],
+                        hablantes, tiempos, lim[i] / HZ, total / HZ >= 3600, 240, can, aviso);
+            } else {
+                JSONArray partes = new JSONArray();
+                partes.put(Gemini.texto(instruccion(idioma, hablantes, tiempos, i + 1, m, acumulado)));
+                partes.put(Gemini.datos(aac ? "audio/aac" : "audio/wav", bytes));
+                t = limpiar(Gemini.generarContenidos(clave, modelos,
+                        new JSONArray().put(Gemini.turno("user", partes)), 240, can, aviso));
+                if (tiempos) t = sumarTiempos(t, lim[i] / HZ, total / HZ >= 3600);
+            }
             if (!t.isEmpty()) {
                 if (acumulado.length() > 0) acumulado.append("\n\n");
                 acumulado.append(t);

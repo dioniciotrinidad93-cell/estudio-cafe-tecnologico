@@ -250,6 +250,116 @@ final class Gemini {
         return t;
     }
 
+    // ---------- Modelo nuevo de transcripción (versión 2.11, experimental) ----------
+
+    static final String MODELO_TRANSCRIBIR = "gemini-transcribe-1";
+
+    /**
+     * Transcribe un audio con el modelo nuevo de Gemini, hecho solo para transcribir. Devuelve el
+     * texto ya armado. codigoIdioma vacío es detectar el idioma. desdeSeg es dónde empieza esta
+     * parte dentro de la grabación completa, para que las marcas de tiempo cuadren.
+     */
+    static String transcribirNuevo(String clave, String mime, byte[] audio, String codigoIdioma,
+            boolean hablantes, boolean tiempos, long desdeSeg, boolean conHoras, int esperaSeg,
+            Audio.Cancelado can, Consumer<String> aviso) throws Exception {
+        JSONObject config = new JSONObject();
+        JSONArray idiomas = new JSONArray();
+        if (!codigoIdioma.isEmpty()) idiomas.put(codigoIdioma);
+        config.put("languageCodes", idiomas);
+        if (hablantes) config.put("diarization", true);
+        if (tiempos) config.put("wordTimestamp", true);
+        JSONObject gen = new JSONObject().put("audioTranscriptionConfig", config);
+        JSONArray partes = new JSONArray().put(datos(mime, audio));
+        JSONObject cuerpo = new JSONObject();
+        cuerpo.put("contents", new JSONArray().put(turno("user", partes)));
+        cuerpo.put("generationConfig", gen);
+        byte[] bytes = cuerpo.toString().getBytes(StandardCharsets.UTF_8);
+        int reintentos = 0;
+        while (true) {
+            if (can != null && can.si()) throw new Audio.Cancelacion();
+            try {
+                String r = pedir("POST", BASE + "/models/" + MODELO_TRANSCRIBIR + ":generateContent",
+                        clave, bytes, esperaSeg);
+                return textoTranscripcion(r, hablantes, tiempos, desdeSeg, conHoras);
+            } catch (ErrorGemini e) {
+                if (e.codigo == 429 && !e.diario && reintentos < 2) {
+                    reintentos++;
+                    int pausa = Math.min(60, Math.max(5, e.espera));
+                    if (aviso != null) {
+                        aviso.accept("Google pide esperar. Reintento " + reintentos + " de 2 en "
+                                + pausa + " segundos. No cierres la aplicación.");
+                    }
+                    esperar(pausa, can);
+                    continue;
+                }
+                if (e.codigo == 400 || e.codigo == 404) {
+                    throw new ErrorGemini("El modelo nuevo de transcripción no aceptó la solicitud. "
+                            + "Desmarca esa opción para usar el método de siempre. " + e.getMessage(),
+                            e.codigo);
+                }
+                throw e;
+            }
+        }
+    }
+
+    private static double segundosDe(Object v) {
+        try {
+            String t = String.valueOf(v).trim();
+            if (t.endsWith("s")) t = t.substring(0, t.length() - 1);
+            return Double.parseDouble(t);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** La respuesta trae el texto, las palabras con tiempo y hablante, o las dos cosas. */
+    private static String textoTranscripcion(String respuesta, boolean hablantes, boolean tiempos,
+            long desdeSeg, boolean conHoras) throws Exception {
+        JSONObject j = new JSONObject(respuesta);
+        JSONArray cands = j.optJSONArray("candidates");
+        if (cands == null || cands.length() == 0) {
+            throw new ErrorGemini("Google no devolvió ninguna respuesta.", 0);
+        }
+        JSONObject cont = cands.getJSONObject(0).optJSONObject("content");
+        JSONArray ps = cont == null ? null : cont.optJSONArray("parts");
+        StringBuilder texto = new StringBuilder();
+        java.util.ArrayList<String> palabras = new java.util.ArrayList<>();
+        java.util.ArrayList<Double> inicios = new java.util.ArrayList<>();
+        java.util.ArrayList<String> voces = new java.util.ArrayList<>();
+        if (ps != null) {
+            for (int i = 0; i < ps.length(); i++) {
+                JSONObject p = ps.getJSONObject(i);
+                if (p.optBoolean("thought", false)) continue;
+                texto.append(p.optString("text", ""));
+                JSONObject at = p.optJSONObject("audioTranscription");
+                if (at == null) continue;
+                String voz = at.has("speakerLabel") ? at.optString("speakerLabel") : null;
+                JSONArray ws = at.optJSONArray("words");
+                if (ws == null) continue;
+                for (int k = 0; k < ws.length(); k++) {
+                    JSONObject w = ws.getJSONObject(k);
+                    String pal = w.optString("word", "").trim();
+                    if (pal.isEmpty()) continue;
+                    palabras.add(pal);
+                    inicios.add(segundosDe(w.opt("startOffset")));
+                    voces.add(w.has("speakerLabel") ? w.optString("speakerLabel") : voz);
+                }
+            }
+        }
+        String r;
+        if ((hablantes || tiempos) && !palabras.isEmpty()) {
+            r = Palabras.armar(palabras, inicios, voces, hablantes, tiempos, desdeSeg, conHoras);
+        } else if (texto.toString().trim().length() > 0) {
+            r = texto.toString().trim();
+        } else {
+            r = Palabras.armar(palabras, inicios, voces, false, false, desdeSeg, conHoras);
+        }
+        if (r.isEmpty()) {
+            throw new ErrorGemini("Google no devolvió texto. Puede que esta parte no tenga voz.", 0);
+        }
+        return r;
+    }
+
     // ---------- HTTP ----------
 
     private static String pedir(String metodo, String url, String clave, byte[] cuerpo, int esperaSeg)

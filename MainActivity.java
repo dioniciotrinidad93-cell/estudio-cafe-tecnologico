@@ -235,6 +235,7 @@ public class MainActivity extends Activity {
     private boolean trHablantes = false;
     /** Marcar el tiempo de cada tramo de la transcripción (versión 1.9). */
     private boolean trTiempos = false;
+    private boolean trNuevo = false; // modelo nuevo de transcripción (2.11, experimental)
     private String trNombreSalida = "Transcripción";
     private final StringBuilder trParcial = new StringBuilder();
     private String trFalla;
@@ -1470,6 +1471,7 @@ public class MainActivity extends Activity {
                 entrar(this::amInicio, this::amManual));
         boton("Cambiar el tono de un audio", () -> entrar(this::taInicio, this::taManual));
         boton("Transcribir un audio a texto", () -> entrar(this::trInicio, this::trManual));
+        boton("Separar voz e instrumentos (experimental)", this::xpInicio);
         boton("Proyectos de video guardados", this::mostrarProyectos);
         boton("Comando de voz: abrir archivos y más", this::mostrarComandos);
         boton("Clave de Gemini", () -> mostrarClave(this::mostrarMenu, this::mostrarMenu));
@@ -1477,6 +1479,106 @@ public class MainActivity extends Activity {
         boton("Nuestros canales", this::mostrarCanales);
         boton("Buscar actualizaciones", this::buscarActualizaciones);
         boton("Acerca de", this::mostrarAcerca);
+    }
+
+    // ---------- Función experimental (2.11): separar voz e instrumentos ----------
+
+    private static final int PEDIDO_SEPARAR = 29;
+    private static final int XP_MAX_SEG = 180;
+
+    private File xpCarpeta() {
+        return new File(getFilesDir(), "modelos");
+    }
+
+    private void xpInicio() {
+        nuevaPantalla("Separar voz e instrumentos (experimental)", this::mostrarMenu);
+        String t = "Función experimental: por ahora está en prueba, hasta que la comunidad la pruebe. "
+                + "Separa una canción en voz, sin voz, batería, bajo y otros instrumentos, dentro del "
+                + "teléfono, sin internet. Puede tardar varios minutos, fallar o cerrar la aplicación "
+                + "en teléfonos con poca memoria. Prueba primero con una canción de 30 a 60 segundos; "
+                + "el máximo es de 3 minutos.";
+        texto(t);
+        guia(t);
+        if (!Separar.hayModelo(xpCarpeta())) {
+            boton("Descargar el modelo, unos 13 MB", this::xpDescargar);
+        } else {
+            boton("Elegir la canción y separarla", () ->
+                    elegirArchivo(PEDIDO_SEPARAR, "audio/*", false, uris -> xpPreparar(uris.get(0))));
+            boton("Borrar el modelo descargado", () -> {
+                Separar.archivoModelo(xpCarpeta()).delete();
+                aviso("Modelo borrado.");
+                xpInicio();
+            });
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void xpDescargar() {
+        trabajar("Descargando el modelo", "Son unos 13 megas. Mantén la aplicación abierta.",
+                (p, c) -> Separar.descargar(xpCarpeta(), p, c),
+                this::xpInicio, this::xpInicio);
+    }
+
+    private void xpPreparar(final Uri u) {
+        final String nombre = nombreDe(u);
+        final File pcm = cache("separar.pcm");
+        prepararAudio(u, nombre, pcm, marcos -> {
+            if (marcos > (long) XP_MAX_SEG * Audio.HZ) {
+                pcm.delete();
+                mostrarError("Por ahora la prueba admite hasta 3 minutos. Elige un audio más corto "
+                        + "o recórtalo primero.", this::xpInicio);
+                return;
+            }
+            xpSeparar(pcm, nombre);
+        }, this::xpInicio);
+    }
+
+    private void xpSeparar(final File pcm, String nombre) {
+        int punto = nombre.lastIndexOf('.');
+        final String base = punto > 0 ? nombre.substring(0, punto) : nombre;
+        final Uri[] guardados = new Uri[Separar.PISTAS.length];
+        final long[] segundos = new long[1];
+        trabajar("Separando las pistas",
+                "No cierres la aplicación. El avance sube a saltos y el primero puede tardar.",
+                (p, c) -> {
+                    File[] partes = new File[Separar.PISTAS.length];
+                    for (int i = 0; i < partes.length; i++) partes[i] = cache("separada_" + i + ".pcm");
+                    File m4a = cache("separada.m4a");
+                    long antes = System.currentTimeMillis();
+                    Registro.evento("Separación: empieza, audio de "
+                            + pcm.length() / Audio.BYTES_MARCO / Audio.HZ + " segundos");
+                    try {
+                        Separar.separar(Separar.archivoModelo(xpCarpeta()), pcm, partes,
+                                pct -> p.porcentaje(pct * 9 / 10), c);
+                        for (int i = 0; i < partes.length; i++) {
+                            m4a.delete();
+                            Audio.pcmAM4a(partes[i], m4a, null, c);
+                            guardados[i] = Audio.guardar(this, m4a,
+                                    Separar.PISTAS[i] + " - " + base + ".m4a", "audio/mp4", false);
+                            p.porcentaje(90 + (i + 1) * 2);
+                        }
+                    } finally {
+                        for (File f : partes) f.delete();
+                        m4a.delete();
+                        pcm.delete();
+                    }
+                    segundos[0] = (System.currentTimeMillis() - antes) / 1000;
+                    Registro.evento("Separación: terminó en " + segundos[0] + " segundos");
+                },
+                () -> xpResultado(guardados, segundos[0]), this::xpInicio);
+    }
+
+    private void xpResultado(final Uri[] guardados, final long segundos) {
+        nuevaPantalla("Pistas separadas", this::xpInicio);
+        String t = "Listo. Tardó " + segundos + " segundos. Las cinco pistas están en Música, "
+                + "carpeta Estudio Cafe Tecnologico.";
+        texto(t);
+        for (int i = 0; i < guardados.length; i++) {
+            final Uri u = guardados[i];
+            boton("Escuchar: " + Separar.PISTAS[i], () -> abrirArchivo(u, "audio/mp4"));
+        }
+        boton("Volver al menú", this::mostrarMenu);
+        guia(t);
     }
 
     /** Abre una función: con advertencia y pasos guiados, o directo en modo manual. */
@@ -5727,6 +5829,8 @@ public class MainActivity extends Activity {
                 trHablantes, m -> trHablantes = m);
         casilla("Marcar el tiempo de cada tramo, por ejemplo [01:25], para ubicar lo que se dice en "
                 + "el audio o el video", trTiempos, m -> trTiempos = m);
+        casilla("Usar el modelo nuevo de transcripción de Gemini. Es experimental: por ahora está en "
+                + "prueba hasta que la comunidad lo pruebe", trNuevo, m -> trNuevo = m);
     }
 
     private String trTextoAviso() {
@@ -5737,7 +5841,9 @@ public class MainActivity extends Activity {
                 + ". Cada parte usa una solicitud del cupo de tu clave. Con el nivel gratuito, Google "
                 + "puede usar lo que envías para mejorar sus productos, así que no transcribas audios "
                 + "privados o confidenciales. La transcripción puede tener errores: revísala. Si "
-                + "marcas a los hablantes, los números pueden cambiar de una parte a otra.";
+                + "marcas a los hablantes, los números pueden cambiar de una parte a otra. Si usas el "
+                + "modelo nuevo de transcripción, que es experimental, puede tener su propio cupo en "
+                + "tu clave.";
     }
 
     private void trBloqueEjecutar(final Runnable volverAqui) {
@@ -5760,6 +5866,7 @@ public class MainActivity extends Activity {
         final int idioma = trIdioma;
         final boolean hablantes = trHablantes;
         final boolean tiempos = trTiempos;
+        final boolean nuevoModelo = trNuevo;
         final String nombre = nombreArchivo(trNombreSalida, "Transcripción") + ".txt";
         trParcial.setLength(0);
         trFalla = null;
@@ -5779,7 +5886,8 @@ public class MainActivity extends Activity {
                     try {
                         String res;
                         try {
-                            res = Transcribir.transcribir(pcm, mono, clave, idioma, hablantes, tiempos, p, c,
+                            res = Transcribir.transcribir(pcm, mono, clave, idioma, hablantes, tiempos,
+                                    nuevoModelo, p, c,
                                     trParcial, alReintentar);
                         } catch (Audio.Cancelacion e) {
                             throw e;

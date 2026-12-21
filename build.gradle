@@ -10,8 +10,8 @@ android {
         applicationId 'com.cafetecnologico.estudio'
         minSdk 29
         targetSdk 34
-        versionCode 210
-        versionName '2.10.0'
+        versionCode 211
+        versionName '2.11.0'
 
         // Solo los procesadores de los teléfonos: así la aplicación pesa menos.
         ndk {
@@ -47,6 +47,13 @@ android {
         }
     }
 
+    // Las librerías van comprimidas dentro del APK para que la descarga pese menos.
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
@@ -67,4 +74,7 @@ dependencies {
     implementation('com.github.naman14:TAndroidLame:1.1') {
         exclude group: 'com.android.support'
     }
+
+    // Separar voz e instrumentos dentro del teléfono (versión 2.11, experimental).
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.28.0'
 }
