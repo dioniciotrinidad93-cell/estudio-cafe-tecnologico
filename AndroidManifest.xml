@@ -10,6 +10,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Para la cámara con guía de selfie (versión 2.12). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
     <!-- Para la lista de audios del teléfono (versión 1.3). -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <!-- Para la lista de videos del teléfono (versión 2.4). -->

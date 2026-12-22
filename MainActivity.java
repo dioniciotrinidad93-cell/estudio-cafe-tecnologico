@@ -32,6 +32,7 @@ import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -533,6 +534,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        detenerAparatos();
         detenerVista();
         if (tts != null) tts.stop();
         // La grabación no se pausa al salir: sigue en segundo plano con el servicio en primer plano.
@@ -546,6 +548,13 @@ public class MainActivity extends Activity {
         super.onResume();
         // Al volver se pone al día lo que pasó en segundo plano (pausa, tiempo, fin de la grabación).
         if (grRefrescarUi != null && grGrabando()) grRefrescarUi.run();
+        // La cámara se soltó al salir: si esa pantalla sigue abierta, se vuelve a encender.
+        if (cmVista != null && !camara.abierta()) cmEncender();
+        // El afinador se detiene al salir: la pantalla lo dice al volver.
+        if ("Afinador de guitarra".equals(tituloActual) && afEstado != null && !afinador.activo()) {
+            afEstado.setKeepScreenOn(false);
+            afEstado.setText("Detenido. Toca Empezar a escuchar.");
+        }
     }
 
     @Override
@@ -606,6 +615,7 @@ public class MainActivity extends Activity {
         Registro.evento("Pantalla: " + titulo);
         pantallaId++;
         volver = atras;
+        detenerAparatos();
         detenerVista();
         if (tts != null) tts.stop();
         contenido.removeAllViews();
@@ -1421,6 +1431,7 @@ public class MainActivity extends Activity {
         boton("Crear video con audio e imágenes", () -> entrar(this::vdInicio, this::vdManual));
         botonRecuperar();
         boton("Describir una imagen y hacerle preguntas", () -> entrar(this::dsInicio, this::dsManual));
+        boton("Tomar una foto, con guía para selfie", this::cmAbrir);
         boton("Cambiar el fondo de una foto de perfil", () -> entrar(this::fpInicio, this::fpManual));
         boton("Juntar a dos personas en una foto", () -> entrar(this::mjInicio, this::mjManual));
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
@@ -1446,6 +1457,7 @@ public class MainActivity extends Activity {
         boton("Revisar un video para Instagram y Facebook", () -> entrar(this::igInicio, this::igManual));
         boton("Agregar efectos de sonido a un video", () -> entrar(this::evInicio, this::evManual));
         boton("Reproducir un audio o un video", this::menuReproducir);
+        boton("Afinador de guitarra", this::afAbrir);
         boton("Convertir un audio a otro formato (MP3, M4A, WAV u OGG)", () ->
                 entrar(this::cfInicio, this::cfManual));
         boton("Reducir el ruido de fondo de un audio", () -> entrar(this::rrInicio, this::rrManual));
@@ -4705,6 +4717,409 @@ public class MainActivity extends Activity {
     }
 
     // =====================================================================
+    // AFINADOR DE GUITARRA (versión 2.12, sugerencia de la comunidad)
+    // =====================================================================
+
+    private final Afinador afinador = new Afinador();
+    private int afCuerda = 0; // 0: reconocer sola; 1 a 6: de la sexta a la primera
+    private static final String[] AF_OPCIONES = {"reconocer la cuerda sola", "sexta, Mi grave",
+        "quinta, La", "cuarta, Re", "tercera, Sol", "segunda, Si", "primera, Mi agudo"};
+    private final double[] afLecturas = new double[4];
+    private int afCuantas = 0;
+    private long afCallarHasta = 0; // mientras habla el teléfono no se escucha, para no oírse a sí mismo
+    private long afRepetirDesde = 0;
+    private String afUltimo = "";
+    private TextView afEstado;
+
+    private void afAbrir() {
+        nuevaPantalla("Afinador de guitarra", this::mostrarMenu);
+        String t = "Toca Empezar a escuchar, deja el teléfono cerca de la guitarra y pulsa una sola "
+                + "cuerda, varias veces si hace falta. Te digo si está baja, alta o afinada; cuando "
+                + "está afinada, además suena un aviso y vibra. Afinación estándar. Con audífonos "
+                + "funciona mejor.";
+        texto(t);
+        guia(t);
+        ciclo("Cuerda", AF_OPCIONES, () -> afCuerda, v -> {
+            afCuerda = v;
+            afCuantas = 0;
+            afUltimo = "";
+        });
+        boton("Empezar a escuchar", () -> {
+            if (grGrabando() || grEmpezando) {
+                aviso("Estás grabando. Termina la grabación antes de afinar.");
+                return;
+            }
+            conMicrofono(this::afEmpezar);
+        });
+        boton("Detener", () -> {
+            afinador.detener();
+            afEstado.setKeepScreenOn(false);
+            afEstado.setText("Detenido.");
+        });
+        boton("Escuchar la nota de referencia", () -> {
+            if (afCuerda == 0) {
+                aviso("Elige primero una cuerda con el botón Cuerda.");
+                return;
+            }
+            afCallarHasta = System.currentTimeMillis() + 2800;
+            afCuantas = 0;
+            reproducir(afTono(Afinador.FRECUENCIAS[afCuerda - 1], 2.0), () -> {
+                // no hace falta
+            });
+        });
+        boton("Repetir lo último", () -> {
+            if (afUltimo.isEmpty()) aviso("Todavía no escuché ninguna nota.");
+            else afDecir(afUltimo);
+        });
+        afEstado = texto("Sin escuchar.");
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void afEmpezar() {
+        final int id = pantallaId;
+        if (tts != null) tts.stop();
+        detenerVista();
+        afCuantas = 0;
+        afUltimo = "";
+        try {
+            afinador.iniciar(new Afinador.Oyente() {
+                @Override
+                public void nota(double hz) {
+                    runOnUiThread(() -> {
+                        if (id == pantallaId && afinador.activo()) afLectura(hz);
+                    });
+                }
+
+                @Override
+                public void fallo(String mensaje) {
+                    runOnUiThread(() -> {
+                        if (id == pantallaId) afEstado.setText(mensaje);
+                    });
+                }
+            });
+            afEstado.setKeepScreenOn(true);
+            afEstado.setText("Escuchando. Pulsa una cuerda.");
+            afCallarHasta = System.currentTimeMillis() + 2000;
+            afDecir("Escuchando. Pulsa una cuerda.");
+        } catch (Exception e) {
+            afEstado.setText(textoError(e));
+        }
+    }
+
+    /** Junta varias lecturas parecidas antes de decir algo, para no hablar por cualquier ruido. */
+    private void afLectura(double hz) {
+        long ahora = System.currentTimeMillis();
+        if (ahora < afCallarHasta || hz <= 0) {
+            afCuantas = 0;
+            return;
+        }
+        if (afCuantas > 0
+                && Math.abs(Afinador.centesimas(hz, afLecturas[(afCuantas - 1) % 4])) > 35) {
+            afCuantas = 0;
+        }
+        afLecturas[afCuantas % 4] = hz;
+        afCuantas++;
+        if (afCuantas < 3) return;
+        int n = Math.min(3, afCuantas);
+        double suma = 0;
+        for (int i = 0; i < n; i++) suma += afLecturas[(afCuantas - 1 - i) % 4];
+        double media = suma / n;
+        int cuerda = afCuerda == 0 ? Afinador.cuerdaCercana(media) : afCuerda - 1;
+        double c = Afinador.centesimas(media, Afinador.FRECUENCIAS[cuerda]);
+        String m = Afinador.CUERDAS[cuerda] + ": ";
+        boolean afinada = Math.abs(c) <= 6;
+        if (afinada) {
+            m += "afinada.";
+        } else {
+            String cuanto = Math.abs(c) < 20 ? "un poco " : Math.abs(c) < 60 ? "" : "muy ";
+            m += cuanto + (c < 0 ? "baja, aprieta la cuerda." : "alta, afloja la cuerda.");
+        }
+        if (m.equals(afUltimo) && ahora < afRepetirDesde) return;
+        afUltimo = m;
+        afCuantas = 0;
+        afRepetirDesde = ahora + 6000;
+        afEstado.setText(m + " Suena a " + Math.round(media) + " hercios.");
+        if (afinada) {
+            afEstado.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            reproducir(afTono(880, 0.25), () -> {
+                // no hace falta
+            });
+        }
+        afCallarHasta = ahora + (afinada ? 2500 : 3000);
+        afDecir(m);
+    }
+
+    /** Lo dice el lector de pantalla si está encendido; si no, la voz del teléfono. */
+    private void afDecir(String s) {
+        android.view.accessibility.AccessibilityManager am = (android.view.accessibility.AccessibilityManager)
+                getSystemService(ACCESSIBILITY_SERVICE);
+        if (am != null && am.isTouchExplorationEnabled()) {
+            afEstado.announceForAccessibility(s);
+        } else {
+            habla(s, true);
+        }
+    }
+
+    /** Un tono con dos armónicos, en estéreo, con subida y bajada suaves. */
+    private static short[] afTono(double hz, double segundos) {
+        int n = (int) (Audio.HZ * segundos);
+        short[] d = new short[n * 2];
+        for (int i = 0; i < n; i++) {
+            double t = i / (double) Audio.HZ;
+            double f = 2 * Math.PI * hz * t;
+            double suave = Math.min(1, Math.min(i, n - i) / (Audio.HZ * 0.03));
+            short v = (short) (7000 * suave * (Math.sin(f) + 0.5 * Math.sin(2 * f)
+                    + 0.25 * Math.sin(3 * f)));
+            d[2 * i] = v;
+            d[2 * i + 1] = v;
+        }
+        return d;
+    }
+
+    // =====================================================================
+    // CÁMARA CON GUÍA PARA SELFIE (versión 2.12)
+    // =====================================================================
+
+    private static final int PEDIDO_CAMARA = 2120;
+    private final Camara camara = new Camara();
+    private TextureView cmVista; // no es null solo mientras la pantalla de la cámara está abierta
+    private TextView cmEstado;
+    private boolean cmFrontal = true;
+    private boolean cmGuiar = true;
+    private boolean cmSola = false; // tomar la foto sola cuando el rostro esté bien
+    private String cmUltimo = "";
+    private long cmRepetirDesde = 0;
+    private int cmCuenta = 0;
+
+    /** Suelta la cámara y el micrófono del afinador al cambiar de pantalla o salir. */
+    private void detenerAparatos() {
+        afinador.detener();
+        camara.cerrar();
+        // La pantalla que se abandona deja de ser la de la cámara; al pausar se conserva.
+        if (cmVista != null && cmVista.getParent() != null && !"Cámara".equals(tituloActual)) {
+            cmVista = null;
+        }
+    }
+
+    private void cmAbrir() {
+        if (grGrabando() || grEmpezando) {
+            aviso("Estás grabando. Termina la grabación antes de usar la cámara.");
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            cmPantalla();
+        } else {
+            requestPermissions(new String[] {Manifest.permission.CAMERA}, PEDIDO_CAMARA);
+        }
+    }
+
+    private void cmPantalla() {
+        nuevaPantalla("Cámara", () -> {
+            cmVista = null;
+            mostrarMenu();
+        });
+        cmUltimo = "";
+        cmCuenta = 0;
+        String t = "Sostén el teléfono en vertical y de frente. Con la guía encendida te digo cómo "
+                + "moverlo para que el rostro quede centrado. El rostro se busca dentro del teléfono.";
+        texto(t);
+        guia(t);
+        cmEstado = texto("Encendiendo la cámara.");
+        boton("Tomar la foto", this::cmTomar);
+        ciclo("Guía del rostro", new String[] {"encendida", "apagada"}, () -> cmGuiar ? 0 : 1,
+                v -> {
+                    cmGuiar = v == 0;
+                    cmUltimo = "";
+                    cmCuenta = 0;
+                });
+        ciclo("Disparo", new String[] {"con el botón", "solo, cuando el rostro esté bien"},
+                () -> cmSola ? 1 : 0, v -> {
+                    cmSola = v == 1;
+                    cmCuenta = 0;
+                });
+        ciclo("Cámara", new String[] {"frontal, para selfie", "trasera"}, () -> cmFrontal ? 0 : 1,
+                v -> {
+                    cmFrontal = v == 0;
+                    cmEncender();
+                });
+        boton("Repetir cómo estoy", () -> afDecirCamara(cmUltimo.isEmpty()
+                ? "Todavía no tengo una indicación." : cmUltimo));
+        boton("Volver al menú", () -> {
+            cmVista = null;
+            mostrarMenu();
+        });
+        final TextureView vista = new TextureView(this);
+        vista.setContentDescription("Vista de la cámara");
+        int ancho = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(300));
+        contenido.addView(vista, new LinearLayout.LayoutParams(ancho, ancho * 4 / 3));
+        cmVista = vista;
+        vista.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture s, int w, int h) {
+                if (cmVista == vista) cmEncender();
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture s, int w, int h) {
+                // no hace falta
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture s) {
+                if (cmVista == vista) camara.cerrar();
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture s) {
+                // no hace falta
+            }
+        });
+        cmLatido(pantallaId);
+    }
+
+    private void cmEncender() {
+        if (cmVista == null || !cmVista.isAvailable()) return;
+        int r = getWindowManager().getDefaultDisplay().getRotation();
+        try {
+            camara.abrir(cmVista.getSurfaceTexture(), cmFrontal, r * 90);
+            cmEstado.setText("Cámara lista.");
+            cmUltimo = "";
+            cmCuenta = 0;
+        } catch (Exception e) {
+            cmEstado.setText(textoError(e));
+            afDecirCamara(textoError(e));
+        }
+    }
+
+    private void afDecirCamara(String s) {
+        android.view.accessibility.AccessibilityManager am = (android.view.accessibility.AccessibilityManager)
+                getSystemService(ACCESSIBILITY_SERVICE);
+        if (am != null && am.isTouchExplorationEnabled()) {
+            cmEstado.announceForAccessibility(s);
+        } else {
+            habla(s, true);
+        }
+    }
+
+    /** Cada segundo y algo mira la vista previa y dice cómo colocar el teléfono. */
+    private void cmLatido(final int id) {
+        contenido.postDelayed(() -> {
+            if (id != pantallaId || cmVista == null) return;
+            if (!cmGuiar || !camara.abierta() || camara.ocupada() || !cmVista.isAvailable()
+                    || cmVista.getWidth() <= 0) {
+                cmLatido(id);
+                return;
+            }
+            final android.graphics.Bitmap cuadro = cmVista.getBitmap(320,
+                    320 * cmVista.getHeight() / cmVista.getWidth() / 2 * 2);
+            new Thread(() -> {
+                String m = null;
+                try {
+                    m = Camara.consejo(Camara.buscar(cuadro));
+                } catch (Throwable e) {
+                    Registro.error("la guía de la cámara", e);
+                } finally {
+                    cuadro.recycle();
+                }
+                final String consejo = m;
+                runOnUiThread(() -> {
+                    if (id != pantallaId || cmVista == null || !cmGuiar) return;
+                    if (consejo != null) cmIndicar(consejo);
+                    cmLatido(id);
+                });
+            }).start();
+        }, 1200);
+    }
+
+    private void cmIndicar(String m) {
+        if (!camara.abierta() || camara.ocupada()) return;
+        long ahora = System.currentTimeMillis();
+        boolean bien = Camara.BIEN.equals(m);
+        if (cmSola && bien) {
+            // Tres miradas seguidas en buen lugar: cuenta hablada y foto.
+            cmCuenta++;
+            cmUltimo = m;
+            cmEstado.setText(m);
+            if (cmCuenta == 1) afDecirCamara("Muy bien. Quédate así.");
+            if (cmCuenta >= 3) {
+                cmCuenta = 0;
+                cmTomar();
+            }
+            return;
+        }
+        cmCuenta = 0;
+        if (m.equals(cmUltimo) && ahora < cmRepetirDesde) return;
+        cmUltimo = m;
+        cmRepetirDesde = ahora + 6000;
+        cmEstado.setText(m);
+        afDecirCamara(m);
+    }
+
+    private void cmTomar() {
+        if (!camara.abierta()) {
+            aviso("La cámara todavía no está lista.");
+            return;
+        }
+        final int id = pantallaId;
+        camara.tomar(foto -> {
+            if (id != pantallaId) return;
+            if (foto == null) {
+                aviso("No pude tomar la foto. Vuelve a intentarlo.");
+                cmPantalla();
+                return;
+            }
+            cmGuardar(foto);
+        });
+    }
+
+    private void cmGuardar(final android.graphics.Bitmap foto) {
+        final String nombre = "Foto " + new java.text.SimpleDateFormat("yyyy-MM-dd HH-mm-ss",
+                java.util.Locale.US).format(new java.util.Date()) + ".jpg";
+        final Uri[] uri = new Uri[1];
+        cmVista = null;
+        trabajar("Guardando la foto", "Estoy guardando tu foto.",
+                (p, c) -> {
+                    uri[0] = FondoPerfil.guardar(this, foto, nombre);
+                    foto.recycle();
+                    p.porcentaje(100);
+                },
+                () -> cmResultado(uri[0], nombre), this::cmPantalla);
+    }
+
+    private void cmResultado(final Uri uri, String nombre) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        nuevaPantalla("Foto tomada", this::mostrarMenu);
+        String t = "Tu foto se guardó en la carpeta Imágenes, dentro de la carpeta " + Audio.CARPETA
+                + ", con el nombre " + guardado + ".";
+        texto(t);
+        guia("Listo. " + t);
+        texto("Si la describes, la foto se envía a Gemini. Con la clave gratuita, Google puede usar "
+                + "ese contenido.");
+        boton("Describir la foto y hacerle preguntas", () -> {
+            dsReiniciar();
+            dsUri = uri;
+            dsNombre = guardado;
+            empezar(this::dsPasoOpciones, this::dsManual);
+        });
+        boton("Usar la foto en un video", () ->
+                vdAgregar(Collections.singletonList(uri),
+                        () -> empezar(this::vdPasoImagenes, this::vdManual)));
+        boton("Ver la foto", () -> abrirArchivo(uri, "image/jpeg"));
+        boton("Compartir la foto", () -> compartir(uri, "image/jpeg"));
+        boton("Borrar esta foto y tomar otra", () -> {
+            try {
+                getContentResolver().delete(uri, null, null);
+            } catch (Exception e) {
+                aviso("No pude borrar la foto.");
+            }
+            cmPantalla();
+        });
+        boton("Tomar otra foto", this::cmPantalla);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
     // GRABAR AUDIO (versión 0.6, sugerencia de Mónica, de Colombia)
     // =====================================================================
 
@@ -4739,6 +5154,15 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(pedido, permisos, resultados);
         if (pedido == PEDIDO_PERMISO_AUDIOS) {
             respuestaPermisoAudios();
+            return;
+        }
+        if (pedido == PEDIDO_CAMARA) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                cmPantalla();
+            } else {
+                aviso("Sin el permiso de la cámara no puedo tomar fotos. Puedes dárselo a la "
+                        + "aplicación en los ajustes del teléfono, en Permisos.");
+            }
             return;
         }
         if (pedido != PEDIDO_MICROFONO) return;
@@ -4781,7 +5205,7 @@ public class MainActivity extends Activity {
 
     private String grTextoTiempo() {
         long seg = grabadora == null ? 0 : grabadora.segundos();
-        return "Llevas " + textoDuracion(seg) + " grabados. El máximo es de 30 minutos.";
+        return "Llevas " + textoDuracion(seg) + " grabados. El máximo es de 60 minutos.";
     }
 
     private String grEtiquetaPrincipal() {
@@ -4917,6 +5341,7 @@ public class MainActivity extends Activity {
         // El servicio se arranca ahora, con la aplicación a la vista: así la grabación puede empezar
         // y seguir aunque salgas de la aplicación durante la espera.
         ServicioGrabacion.iniciar(this);
+        grAvisarEspacio();
         refrescar.run();
         contenido.postDelayed(() -> {
             if (tic != grTic || !grEmpezando || id != pantallaId) return;
@@ -4939,6 +5364,21 @@ public class MainActivity extends Activity {
                 refrescar.run();
             }, 550);
         }, espera * 1000L);
+    }
+
+    /**
+     * Una hora ocupa unos 635 MB mientras se graba, y al guardar hace falta sitio para la copia. Si el
+     * teléfono tiene poco espacio, se avisa cuántos minutos caben antes de empezar.
+     */
+    private void grAvisarEspacio() {
+        long porMinuto = 60L * Audio.HZ * Audio.BYTES_MARCO;
+        long libre = getCacheDir().getUsableSpace() - 200L * 1024 * 1024;
+        long minutos = Math.max(0, libre / (porMinuto * 2));
+        if (minutos < Grabadora.MAX_SEG / 60) {
+            aviso("Queda poco espacio en el teléfono: calcula unos " + minutos
+                    + (minutos == 1 ? " minuto" : " minutos") + " de grabación para poder guardarla "
+                    + "sin problemas.");
+        }
     }
 
     /**
@@ -4986,7 +5426,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if (grabadora.llegoAlLimite()) {
-                    grTerminar(alTerminar, "Llegaste al máximo de 30 minutos y la grabación se "
+                    grTerminar(alTerminar, "Llegaste al máximo de 60 minutos y la grabación se "
                             + "detuvo sola.");
                     return;
                 }
@@ -5150,7 +5590,7 @@ public class MainActivity extends Activity {
                 + "grabas, el teléfono no debe hablar: si usas un lector de pantalla, usa audífonos "
                 + "o evita tocar la pantalla, porque su voz podría quedar grabada. Al tocar Empezar "
                 + "a grabar hay una espera, que puedes cambiar, y suena un pitido justo cuando "
-                + "empieza la grabación. Puedes grabar hasta 30 minutos. Puedes salir de la "
+                + "empieza la grabación. Puedes grabar hasta 60 minutos. Puedes salir de la "
                 + "aplicación mientras grabas, por ejemplo para grabar un tutorial en otra "
                 + "aplicación: la grabación sigue en segundo plano y verás un aviso en la barra de "
                 + "notificaciones con los botones Pausar y Terminar. Con una espera de 10 segundos "
@@ -11430,11 +11870,13 @@ public class MainActivity extends Activity {
     // Taller de video (versión 2.10, sugerencia de Camila, de Argentina): el mismo taller, con un video.
     private Uri tlVideo;
     private Video.Info tlVideoInfo;
-    private long tlOffUs = 0; // dónde empieza el audio actual, en el tiempo del video original
+    // Los tramos del video original que se conservan, en orden, cada uno {desde, hasta} en
+    // microsegundos (versión 2.12). El audio actual es la suma de esos tramos a la velocidad tlVel.
+    private List<long[]> tlSegs = new ArrayList<>();
     private double tlVel = 1; // cuántas veces más rápido que el original va el audio actual
-    private long tlAntOffUs = 0;
+    private List<long[]> tlAntSegs = new ArrayList<>();
     private double tlAntVel = 1;
-    private long tlPendOff = 0;
+    private volatile List<long[]> tlPendSegs; // los tramos que deja el cambio que se está aplicando
     private double tlPendVel = 1;
 
     private void tlLimpiar() {
@@ -11446,11 +11888,11 @@ public class MainActivity extends Activity {
         tlAnt = null;
         tlVideo = null;
         tlVideoInfo = null;
-        tlOffUs = 0;
+        tlSegs = new ArrayList<>();
         tlVel = 1;
-        tlAntOffUs = 0;
+        tlAntSegs = new ArrayList<>();
         tlAntVel = 1;
-        tlPendOff = 0;
+        tlPendSegs = null;
         tlPendVel = 1;
         tlMarcas = null;
         tlCambios.clear();
@@ -11485,10 +11927,11 @@ public class MainActivity extends Activity {
         }
         String t = "El taller de video te deja aplicar varios cambios seguidos a un mismo video, sin "
                 + "guardar una copia después de cada uno: volumen, tono, reducir el ruido, desvanecer, "
-                + "conservar solo un fragmento y cambiar la velocidad. Eliges el video una sola vez, "
+                + "quitar los silencios largos, conservar o quitar un fragmento y cambiar la "
+                + "velocidad. Eliges el video una sola vez, "
                 + "vas aplicando cambios en el orden que quieras, y guardas un solo archivo al final. "
-                + "La imagen no se vuelve a comprimir. Para quitar silencios o cortar un fragmento del "
-                + "medio, usa por ahora el taller de audio o las otras funciones de video.";
+                + "La imagen solo se vuelve a comprimir si quitas partes de en medio, para que el corte "
+                + "caiga en el momento exacto; en ese caso guardar tarda más.";
         texto(t);
         guia(t);
         boton("Elegir el video", () -> elegirVideo((u, i) -> twCargar(u, nombreDe(u), i), this::twInicio));
@@ -11508,6 +11951,8 @@ public class MainActivity extends Activity {
             tlAct = original;
             tlVideo = u;
             tlVideoInfo = info;
+            tlSegs.add(new long[] {0, Math.round(original.length() / Audio.BYTES_MARCO
+                    * 1000000.0 / Audio.HZ)});
             tlNombre = nombre;
             String base = sinExtension(nombre);
             tlNombreSalida = base.isEmpty() ? "Video editado" : base + " editado";
@@ -11544,7 +11989,7 @@ public class MainActivity extends Activity {
             tlAnt = null;
             tlVideo = null;
             tlVideoInfo = null;
-            tlOffUs = 0;
+            tlSegs = new ArrayList<>();
             tlVel = 1;
             tlCambios.clear();
             tlUltimoCambio = "";
@@ -11575,9 +12020,8 @@ public class MainActivity extends Activity {
         resumen.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         guia(t.toString());
         encabezado("Aplicar un cambio");
-        boton(tlVideo != null ? "Recortar: conservar un fragmento" : "Recortar: conservar o quitar un fragmento",
-                this::tlRecorte);
-        if (tlVideo == null) boton("Quitar los silencios largos", this::tlSilencios);
+        boton("Recortar: conservar o quitar un fragmento", this::tlRecorte);
+        boton("Quitar los silencios largos", this::tlSilencios);
         boton("Reducir el ruido de fondo", this::tlRuido);
         boton("Cambiar el volumen", this::tlVolumen);
         boton("Cambiar la velocidad, conservando el tono", this::tlVelocidad);
@@ -11590,7 +12034,7 @@ public class MainActivity extends Activity {
                 File quitar = tlAct;
                 tlAct = tlAnt;
                 tlAnt = null;
-                tlOffUs = tlAntOffUs;
+                tlSegs = tlAntSegs;
                 tlVel = tlAntVel;
                 tlBorrar(quitar);
                 if (!tlCambios.isEmpty()) tlCambios.remove(tlCambios.size() - 1);
@@ -11609,7 +12053,11 @@ public class MainActivity extends Activity {
                                 if (tlAnt != null && !tlAnt.equals(tlOrig)) tlAnt.delete();
                                 tlAct = tlOrig;
                                 tlAnt = null;
-                                tlOffUs = 0;
+                                if (tlVideo != null) {
+                                    tlSegs = new ArrayList<>();
+                                    tlSegs.add(new long[] {0, Math.round(tlMarcos() * 1000000.0
+                                            / Audio.HZ)});
+                                }
                                 tlVel = 1;
                                 tlCambios.clear();
                                 tlUltimoCambio = "";
@@ -11661,9 +12109,8 @@ public class MainActivity extends Activity {
 
     private void tlAplicarConSalida(final String descripcion, String titulo, String detalle,
             final File entrada, final File salida, final TlOperacion op) {
-        final long pendOff = tlPendOff;
         final double pendVel = tlPendVel;
-        tlPendOff = 0;
+        tlPendSegs = null;
         tlPendVel = 1;
         trabajar(titulo, detalle, (p, c) -> {
             salida.delete();
@@ -11679,9 +12126,10 @@ public class MainActivity extends Activity {
                 return;
             }
             File viejo = tlAnt;
-            tlAntOffUs = tlOffUs;
+            tlAntSegs = tlSegs;
             tlAntVel = tlVel;
-            tlOffUs += pendOff;
+            if (tlPendSegs != null) tlSegs = tlPendSegs;
+            tlPendSegs = null;
             tlVel *= pendVel;
             tlAnt = tlAct;
             tlAct = salida;
@@ -11856,6 +12304,7 @@ public class MainActivity extends Activity {
                         }
                         quitado[0] = Silencios.quitados(cortes);
                         Silencios.aArchivo(in, out, cortes, escalar(p, 50, 100), c);
+                        if (tlVideo != null) tlPendSegs = tlSinTramos(tlSegs, cortes, tlVel);
                     });
         });
         boton("Atrás", this::tlPantalla);
@@ -11902,12 +12351,19 @@ public class MainActivity extends Activity {
                 return;
             }
             tlMarcas = null;
-            tlPendOff = Math.round(a * 1000000.0 / Audio.HZ * tlVel);
+            final long total = m.total;
             tlAplicarOp("conservar de " + textoMomento(a) + " a " + textoMomento(b),
-                    "Recortando el audio", "Estoy recortando el audio.",
-                    (in, out, p, c) -> Audio.recortarPcm(in, out, a, b, p, c));
+                    "Recortando el audio", "Estoy recortando el audio.", (in, out, p, c) -> {
+                        Audio.recortarPcm(in, out, a, b, p, c);
+                        if (tlVideo != null) {
+                            List<long[]> fuera = new ArrayList<>();
+                            if (a > 0) fuera.add(new long[] {0, a});
+                            if (b < total) fuera.add(new long[] {b, total});
+                            tlPendSegs = tlSinTramos(tlSegs, fuera, tlVel);
+                        }
+                    });
         });
-        if (tlVideo == null) boton("Quitar la selección y unir lo que queda", () -> {
+        boton("Quitar la selección y unir lo que queda", () -> {
             detenerEscucha();
             final long a = m.desde();
             final long b = m.hasta();
@@ -11922,7 +12378,13 @@ public class MainActivity extends Activity {
             tlMarcas = null;
             tlAplicarOp("quitar de " + textoMomento(a) + " a " + textoMomento(b),
                     "Quitando el fragmento", "Estoy quitando el fragmento y uniendo lo que queda.",
-                    (in, out, p, c) -> Edicion.quitarTramo(in, out, a, b, p, c));
+                    (in, out, p, c) -> {
+                        Edicion.quitarTramo(in, out, a, b, p, c);
+                        if (tlVideo != null) {
+                            tlPendSegs = tlSinTramos(tlSegs,
+                                    Collections.singletonList(new long[] {a, b}), tlVel);
+                        }
+                    });
         });
         boton("Atrás", () -> {
             detenerEscucha();
@@ -11967,8 +12429,11 @@ public class MainActivity extends Activity {
         guia("Escribe el nombre y guarda el video con todos los cambios.");
         texto("Se guarda una sola copia nueva del video con todos los cambios aplicados: "
                 + (tlCambios.isEmpty() ? "ninguno todavía" : tlCambios.size() + " cambios")
-                + ". La imagen no se vuelve a comprimir. Si recortaste, el inicio puede moverse un "
-                + "poco hasta el punto de corte del video.");
+                + (tlSegs.size() > 1
+                ? ". Como quitaste partes de en medio, la imagen se vuelve a comprimir para cortar en "
+                + "el momento exacto. Puede tardar varios minutos."
+                : ". La imagen no se vuelve a comprimir. Si recortaste, el inicio puede moverse un "
+                + "poco hasta el punto de corte del video."));
         final EditText nombre = campoNombre("Nombre del video", tlNombreSalida);
         boton("Guardar el video", () -> {
             tlNombreSalida = nombre.getText().toString();
@@ -11982,8 +12447,11 @@ public class MainActivity extends Activity {
         final int giro = tlVideoInfo.giro;
         final File pcm = tlAct;
         final long marcos = tlMarcos();
-        final long off = tlOffUs;
+        final List<long[]> segs = new ArrayList<>(tlSegs);
+        final long off = segs.isEmpty() ? 0 : segs.get(0)[0];
         final double vel = tlVel;
+        final Video.Info info = tlVideoInfo;
+        final File imagen = cache("taller_imagen.mp4");
         final long origMarcos = tlOrig.length() / Audio.BYTES_MARCO;
         final int cambios = tlCambios.size();
         final String nom = nombreArchivo(tlNombreSalida, "Video editado") + ".mp4";
@@ -11993,13 +12461,31 @@ public class MainActivity extends Activity {
         final Uri[] resultado = new Uri[1];
         final long[] inicioReal = {0};
         trabajar("Guardando el video",
-                "Estoy aplicando los cambios y guardando el video. La imagen no se vuelve a comprimir. "
-                        + "Mantén la aplicación abierta.",
+                "Estoy aplicando los cambios y guardando el video. Mantén la aplicación abierta.",
                 (p, c) -> {
                     try {
                         tmp.delete();
                         tmpPcm.delete();
                         m4a.delete();
+                        if (segs.size() > 1) {
+                            // Versión 2.12: se quitaron partes de en medio. Se vuelve a escribir la
+                            // imagen cuadro por cuadro con los mismos tramos que el audio.
+                            List<long[]> tramos = new ArrayList<>(segs);
+                            long durOrig = Math.round(origMarcos * 1000000.0 / Audio.HZ);
+                            long[] ultimo = tramos.get(tramos.size() - 1);
+                            if (ultimo[1] >= durOrig - 200000) {
+                                tramos.set(tramos.size() - 1,
+                                        new long[] {ultimo[0], Long.MAX_VALUE});
+                            }
+                            FotoEnVideo.conservarTramos(this, video, info, tramos, vel, imagen,
+                                    escalar(p, 0, 80), c);
+                            Audio.pcmAM4a(pcm, m4a, escalar(p, 80, 90), c);
+                            FotoEnVideo.ponerSonido(this, imagen, video, m4a, false, info.giro,
+                                    marcos / (double) Audio.HZ, tmp, c);
+                            resultado[0] = Audio.guardar(this, tmp, nom, "video/mp4", true);
+                            p.porcentaje(100);
+                            return;
+                        }
                         long ini = 0;
                         long saltar = 0;
                         if (off > 0) {
@@ -12013,7 +12499,8 @@ public class MainActivity extends Activity {
                                     + "del tramo. Deshaz el último recorte y conserva un tramo más largo.");
                         }
                         long finUs = Long.MAX_VALUE;
-                        double finOrig = off + marcos * 1000000.0 / Audio.HZ * vel;
+                        double finOrig = segs.isEmpty() ? off + marcos * 1000000.0 / Audio.HZ * vel
+                                : segs.get(0)[1];
                         double durOrig = origMarcos * 1000000.0 / Audio.HZ;
                         if (finOrig < durOrig - 200000) finUs = Math.round(finOrig);
                         File fuente = pcm;
@@ -12031,6 +12518,7 @@ public class MainActivity extends Activity {
                         tmp.delete();
                         tmpPcm.delete();
                         m4a.delete();
+                        imagen.delete();
                     }
                 },
                 () -> videoGuardado(resultado[0], nom,
@@ -12041,6 +12529,36 @@ public class MainActivity extends Activity {
                         "Seguir editando este video en el taller, sin guardar otra copia",
                         this::tlPantalla),
                 this::tlGuardarVideo);
+    }
+
+    /**
+     * Quita de los tramos conservados del video lo mismo que se quitó del audio. cortes va en marcos
+     * del audio actual, de menor a mayor y sin cruzarse; vel es la velocidad que ya tenía.
+     */
+    private static List<long[]> tlSinTramos(List<long[]> segs, List<long[]> cortes, double vel) {
+        List<long[]> r = new ArrayList<>(segs);
+        // De atrás hacia adelante, para que un corte no mueva los que faltan.
+        for (int k = cortes.size() - 1; k >= 0; k--) {
+            double desde = cortes.get(k)[0] * 1000000.0 / Audio.HZ * vel;
+            double hasta = cortes.get(k)[1] * 1000000.0 / Audio.HZ * vel;
+            List<long[]> nuevos = new ArrayList<>();
+            double antes = 0;
+            for (long[] s : r) {
+                long largo = s[1] - s[0];
+                long a = Math.round(Math.max(0, Math.min(largo, desde - antes)));
+                long b = Math.round(Math.max(0, Math.min(largo, hasta - antes)));
+                // Restos de menos de 20 milisegundos son redondeos: no valen un tramo.
+                if (b <= a) {
+                    nuevos.add(s);
+                } else {
+                    if (a > 20000) nuevos.add(new long[] {s[0], s[0] + a});
+                    if (largo - b > 20000) nuevos.add(new long[] {s[0] + b, s[1]});
+                }
+                antes += largo;
+            }
+            r = nuevos;
+        }
+        return r;
     }
 
     private void tlResultado(final Uri uri, String nombre, final String mime) {

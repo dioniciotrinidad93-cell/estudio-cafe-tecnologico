@@ -836,6 +836,14 @@ final class FotoEnVideo {
         /** El cuadro que se guarda en ese tramo. */
         Cuadro pintar(int tramo, Cuadro base);
 
+        /**
+         * Versión 2.12: en qué momento se guarda el cuadro que en el original está en pts, o -1 para
+         * no guardarlo.
+         */
+        default long reloj(long pts) {
+            return pts;
+        }
+
         /** Versión 2.7: un cuadro fijo que se muestra después del último cuadro del video. */
         default Cuadro cuadroFinal() {
             return null;
@@ -1112,6 +1120,46 @@ final class FotoEnVideo {
         }, temporal, prog, can);
     }
 
+    /**
+     * Versión 2.12 (taller de video): escribe en temporal solo los cuadros de los tramos pedidos,
+     * cada uno {desde, hasta} en microsegundos y en orden, seguidos y a la velocidad pedida. No
+     * escribe el sonido.
+     */
+    static void conservarTramos(Context c, Uri video, Video.Info info, List<long[]> tramos,
+            double velocidad, File temporal, Audio.Progreso prog, Audio.Cancelado can)
+            throws Exception {
+        recodificar(c, video, info, new long[0], (w, h) -> new Pintor() {
+            private boolean primero = true;
+
+            @Override
+            public int tramo(long pts) {
+                return 0;
+            }
+
+            @Override
+            public Cuadro pintar(int tramo, Cuadro base) {
+                return base;
+            }
+
+            @Override
+            public long reloj(long pts) {
+                long antes = 0;
+                for (long[] t : tramos) {
+                    if (pts < t[0]) return -1;
+                    if (pts < t[1]) {
+                        if (primero) {
+                            primero = false;
+                            return 0;
+                        }
+                        return Math.round((antes + pts - t[0]) / velocidad);
+                    }
+                    antes += t[1] - t[0];
+                }
+                return -1;
+            }
+        }, temporal, prog, can);
+    }
+
     /** Lee cada cuadro del video, deja que el pintor lo cambie y lo vuelve a codificar. */
     private static void recodificar(Context c, Uri video, Video.Info info, long[] bordes,
             Preparar preparar, File temporal, Audio.Progreso prog, Audio.Cancelado can)
@@ -1243,8 +1291,11 @@ final class FotoEnVideo {
                             }
                         }
                         int ahora = pintor.tramo(pts);
-                        s.poner(ahora < 0 ? actual : pintor.pintar(ahora, actual), pts, can);
-                        if (ahora >= 0) conFoto++;
+                        long momento = pintor.reloj(pts);
+                        if (momento >= 0) {
+                            s.poner(ahora < 0 ? actual : pintor.pintar(ahora, actual), momento, can);
+                            if (ahora >= 0) conFoto++;
+                        }
                         Cuadro cambio = anterior;
                         anterior = actual;
                         actual = cambio;

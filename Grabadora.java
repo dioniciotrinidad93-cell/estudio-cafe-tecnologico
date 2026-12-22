@@ -18,8 +18,8 @@ import java.io.OutputStream;
  */
 final class Grabadora {
 
-    /** Lo máximo que dura una grabación: 30 minutos. */
-    static final int MAX_SEG = 30 * 60;
+    /** Lo máximo que dura una grabación: 60 minutos (versión 2.12, sugerencia de Eddie Vanegas). */
+    static final int MAX_SEG = 60 * 60;
 
     static final int DETENIDA = 0;
     static final int GRABANDO = 1;

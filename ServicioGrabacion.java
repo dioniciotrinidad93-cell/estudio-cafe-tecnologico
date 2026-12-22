@@ -83,7 +83,7 @@ public class ServicioGrabacion extends Service {
             try {
                 PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
                 bloqueo = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "estudio:grabacion");
-                bloqueo.acquire(35L * 60 * 1000);
+                bloqueo.acquire(3L * 60 * 60 * 1000); // 60 minutos más las pausas
             } catch (Exception ignorada) {
                 // se sigue sin el bloqueo
             }
