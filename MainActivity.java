@@ -549,7 +549,8 @@ public class MainActivity extends Activity {
         // Al volver se pone al día lo que pasó en segundo plano (pausa, tiempo, fin de la grabación).
         if (grRefrescarUi != null && grGrabando()) grRefrescarUi.run();
         // La cámara se soltó al salir: si esa pantalla sigue abierta, se vuelve a encender.
-        if (cmVista != null && !camara.abierta()) cmEncender();
+        if (cmPendiente != null) cmGuardarVideo();
+        else if (cmVista != null && !camara.abierta()) cmEncender();
         // El afinador se detiene al salir: la pantalla lo dice al volver.
         if ("Afinador de guitarra".equals(tituloActual) && afEstado != null && !afinador.activo()) {
             afEstado.setKeepScreenOn(false);
@@ -1431,7 +1432,7 @@ public class MainActivity extends Activity {
         boton("Crear video con audio e imágenes", () -> entrar(this::vdInicio, this::vdManual));
         botonRecuperar();
         boton("Describir una imagen y hacerle preguntas", () -> entrar(this::dsInicio, this::dsManual));
-        boton("Tomar una foto, con guía para selfie", this::cmAbrir);
+        boton("Cámara con guía: foto, video o documento", this::cmAbrir);
         boton("Cambiar el fondo de una foto de perfil", () -> entrar(this::fpInicio, this::fpManual));
         boton("Juntar a dos personas en una foto", () -> entrar(this::mjInicio, this::mjManual));
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
@@ -1471,6 +1472,7 @@ public class MainActivity extends Activity {
                 entrar(this::efInicio, this::efManual));
         boton("Crear un efecto de sonido con ElevenLabs", () -> entrar(this::gsInicio, this::gsManual));
         boton("Unir videos del teléfono", () -> entrar(this::uvInicio, this::uvManual));
+        boton("Poner un video dentro de otro", () -> entrar(this::icInicio, this::icInicio));
         boton("Cambiar la voz de un audio con efectos y ecualizador", () ->
                 entrar(this::vzInicio, this::vzManual));
         boton("Taller de audio: varios cambios seguidos a un audio", () ->
@@ -4889,12 +4891,22 @@ public class MainActivity extends Activity {
     private boolean cmSola = false; // tomar la foto sola cuando el rostro esté bien
     private String cmUltimo = "";
     private long cmRepetirDesde = 0;
+    private int cmModo = Camara.FOTO; // versión 2.13: foto, grabar video o documento
+    private boolean cmLuz = false;
+    private boolean cmPreparando = false; // cuenta antes de grabar: la guía calla
+    private int cmIntento = 0; // cambia al cancelar la cuenta
+    private File cmPendiente; // video grabado que falta guardar
+    private Button cmBotonGrabar;
     private int cmCuenta = 0;
 
     /** Suelta la cámara y el micrófono del afinador al cambiar de pantalla o salir. */
     private void detenerAparatos() {
         afinador.detener();
+        cmIntento++;
+        cmPreparando = false;
+        if (camara.grabando()) cmPendiente = camara.terminarGrabacion();
         camara.cerrar();
+        cmBrillo(false);
         // La pantalla que se abandona deja de ser la de la cámara; al pausar se conserva.
         if (cmVista != null && cmVista.getParent() != null && !"Cámara".equals(tituloActual)) {
             cmVista = null;
@@ -4913,45 +4925,101 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static final String[] CM_MODOS = {"tomar una foto", "grabar un video",
+        "fotografiar un documento"};
+
     private void cmPantalla() {
         nuevaPantalla("Cámara", () -> {
+            if (camara.grabando()) {
+                cmTerminarGrabacion();
+                return;
+            }
             cmVista = null;
             mostrarMenu();
         });
         cmUltimo = "";
         cmCuenta = 0;
-        String t = "Sostén el teléfono en vertical y de frente. Con la guía encendida te digo cómo "
-                + "moverlo para que el rostro quede centrado. El rostro se busca dentro del teléfono.";
+        cmPreparando = false;
+        cmBotonGrabar = null;
+        String t;
+        if (cmModo == Camara.VIDEO) {
+            t = "Graba un video con sonido, de hasta " + Camara.MAX_MINUTOS + " minutos. Antes de "
+                    + "grabar te ayudo a colocar el teléfono; mientras grabas la guía se queda "
+                    + "callada para que no salga en el video. Para terminar sin que se oiga tu lector "
+                    + "de pantalla, presiona una tecla de volumen.";
+        } else if (cmModo == Camara.DOCUMENTO) {
+            t = "Pon la hoja sobre una superficie oscura. Sostén el teléfono encima, acostado como "
+                    + "la mesa, con la pantalla hacia arriba y la parte superior lejos de ti, para que "
+                    + "la cámara trasera mire la hoja. Te digo cómo moverlo hasta que se vea completa. "
+                    + "La guía se calcula dentro del teléfono.";
+        } else {
+            t = "Sostén el teléfono en vertical y de frente. Con la guía encendida te digo cómo "
+                    + "moverlo para que el rostro quede centrado. El rostro se busca dentro del "
+                    + "teléfono.";
+        }
         texto(t);
         guia(t);
         cmEstado = texto("Encendiendo la cámara.");
-        boton("Tomar la foto", this::cmTomar);
-        ciclo("Guía del rostro", new String[] {"encendida", "apagada"}, () -> cmGuiar ? 0 : 1,
+        if (cmModo == Camara.VIDEO) {
+            cmBotonGrabar = boton("Empezar a grabar", this::cmGrabarOTerminar);
+        } else {
+            boton("Tomar la foto", this::cmTomar);
+        }
+        ciclo("Qué quieres hacer", CM_MODOS, () -> cmModo, v -> {
+            if (camara.grabando()) {
+                aviso("Primero termina la grabación.");
+                return;
+            }
+            cmModo = v;
+            cmFrontal = v != Camara.DOCUMENTO;
+            cmPantalla();
+        });
+        ciclo(cmModo == Camara.DOCUMENTO ? "Guía de la hoja" : "Guía del rostro",
+                new String[] {"encendida", "apagada"}, () -> cmGuiar ? 0 : 1,
                 v -> {
                     cmGuiar = v == 0;
                     cmUltimo = "";
                     cmCuenta = 0;
                 });
-        ciclo("Disparo", new String[] {"con el botón", "solo, cuando el rostro esté bien"},
-                () -> cmSola ? 1 : 0, v -> {
-                    cmSola = v == 1;
-                    cmCuenta = 0;
-                });
+        if (cmModo != Camara.VIDEO) {
+            ciclo("Disparo", new String[] {"con el botón", "solo, cuando la guía diga que está bien"},
+                    () -> cmSola ? 1 : 0, v -> {
+                        cmSola = v == 1;
+                        cmCuenta = 0;
+                    });
+        }
         ciclo("Cámara", new String[] {"frontal, para selfie", "trasera"}, () -> cmFrontal ? 0 : 1,
                 v -> {
+                    if (camara.grabando()) {
+                        aviso("Primero termina la grabación.");
+                        return;
+                    }
                     cmFrontal = v == 0;
-                    cmEncender();
+                    cmPantalla();
                 });
+        ciclo("Luz", new String[] {"apagada", "encendida"}, () -> cmLuz ? 1 : 0, v -> {
+            if (camara.grabando()) {
+                aviso("Cambia la luz antes de grabar.");
+                return;
+            }
+            cmLuz = v == 1;
+            cmAplicarLuz(true);
+        });
         boton("Repetir cómo estoy", () -> afDecirCamara(cmUltimo.isEmpty()
                 ? "Todavía no tengo una indicación." : cmUltimo));
         boton("Volver al menú", () -> {
+            if (camara.grabando()) {
+                cmTerminarGrabacion();
+                return;
+            }
             cmVista = null;
             mostrarMenu();
         });
         final TextureView vista = new TextureView(this);
         vista.setContentDescription("Vista de la cámara");
         int ancho = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(300));
-        contenido.addView(vista, new LinearLayout.LayoutParams(ancho, ancho * 4 / 3));
+        contenido.addView(vista, new LinearLayout.LayoutParams(ancho,
+                Math.round(ancho * Camara.proporcion(cmFrontal, cmModo))));
         cmVista = vista;
         vista.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override
@@ -4966,7 +5034,10 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture s) {
-                if (cmVista == vista) camara.cerrar();
+                if (cmVista == vista) {
+                    if (camara.grabando()) cmPendiente = camara.terminarGrabacion();
+                    camara.cerrar();
+                }
                 return true;
             }
 
@@ -4978,12 +5049,157 @@ public class MainActivity extends Activity {
         cmLatido(pantallaId);
     }
 
+    /** La luz de la cámara; en la frontal, que casi nunca tiene, se sube el brillo de la pantalla. */
+    private void cmAplicarLuz(boolean decir) {
+        if (!camara.abierta()) return;
+        boolean flash = camara.luz(cmLuz);
+        cmBrillo(cmLuz && !flash);
+        if (!decir) return;
+        if (!cmLuz) afDecirCamara("Luz apagada.");
+        else if (flash) afDecirCamara("Luz encendida.");
+        else {
+            afDecirCamara("Esta cámara no tiene luz propia: subí el brillo de la pantalla al máximo. "
+                    + "Ayuda solo de cerca; si sigue oscuro, ponte frente a una lámpara o ventana.");
+        }
+    }
+
+    private void cmBrillo(boolean alto) {
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        float nuevo = alto ? 1f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        if (lp.screenBrightness != nuevo) {
+            lp.screenBrightness = nuevo;
+            getWindow().setAttributes(lp);
+        }
+    }
+
+    // ----- Grabar video con la cámara (versión 2.13) -----
+
+    private void cmGrabarOTerminar() {
+        if (camara.grabando()) {
+            cmTerminarGrabacion();
+            return;
+        }
+        if (cmPreparando) {
+            cmIntento++;
+            cmPreparando = false;
+            cmBotonGrabar.setText("Empezar a grabar");
+            afDecirCamara("Cancelado.");
+            return;
+        }
+        if (!camara.abierta()) {
+            aviso("La cámara todavía no está lista.");
+            return;
+        }
+        final int id = pantallaId;
+        conMicrofono(() -> {
+            if (id != pantallaId) return;
+            cmPreparando = true;
+            final int intento = ++cmIntento;
+            cmBotonGrabar.setText("Terminar o cancelar la grabación");
+            cmEstado.setText("Grabo en cuatro segundos.");
+            afDecirCamara("Grabo en cuatro segundos. Para terminar, presiona una tecla de volumen.");
+            contenido.postDelayed(() -> {
+                if (intento == cmIntento && id == pantallaId) cmEmpezarGrabacion();
+            }, 5000);
+        });
+    }
+
+    private void cmEmpezarGrabacion() {
+        cmPreparando = false;
+        if (tts != null) tts.stop();
+        try {
+            final int id = pantallaId;
+            int r = getWindowManager().getDefaultDisplay().getRotation();
+            camara.grabar(cache("camara_video_" + System.currentTimeMillis() + ".mp4"), r * 90, () -> {
+                if (id == pantallaId) cmTerminarGrabacion();
+            });
+            cmEstado.setText("Grabando.");
+            cmEstado.setKeepScreenOn(true);
+        } catch (Exception e) {
+            cmBotonGrabar.setText("Empezar a grabar");
+            cmEstado.setText(textoError(e));
+            afDecirCamara(textoError(e));
+        }
+    }
+
+    private void cmTerminarGrabacion() {
+        cmPendiente = camara.terminarGrabacion();
+        cmEstado.setKeepScreenOn(false);
+        if (cmPendiente == null) {
+            aviso("La grabación fue demasiado corta y no quedó nada.");
+            cmPantalla();
+            return;
+        }
+        cmGuardarVideo();
+    }
+
+    private void cmGuardarVideo() {
+        final File f = cmPendiente;
+        cmPendiente = null;
+        cmVista = null;
+        final String nombre = "Video " + new java.text.SimpleDateFormat("yyyy-MM-dd HH-mm-ss",
+                java.util.Locale.US).format(new java.util.Date()) + ".mp4";
+        final Uri[] uri = new Uri[1];
+        trabajar("Guardando el video", "Estoy guardando tu video.",
+                (p, c) -> {
+                    uri[0] = Audio.guardar(this, f, nombre, "video/mp4", true);
+                    f.delete();
+                    p.porcentaje(100);
+                },
+                () -> cmResultadoVideo(uri[0], nombre), () -> {
+                    if (f.exists()) cmPendiente = f;
+                    mostrarMenu();
+                });
+    }
+
+    private void cmResultadoVideo(final Uri uri, String nombre) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        nuevaPantalla("Video grabado", this::mostrarMenu);
+        String t = "Tu video se guardó en la carpeta Películas, dentro de la carpeta " + Audio.CARPETA
+                + ", con el nombre " + guardado + ".";
+        texto(t);
+        guia("Listo. " + t);
+        boton("Ver el video", () -> abrirArchivo(uri, "video/mp4"));
+        texto("Para describirlo o revisarlo, el video se envía a Gemini con tu clave. Con la clave "
+                + "gratuita, Google puede usar ese contenido.");
+        boton("Describir el video y hacerle preguntas", () ->
+                conVideo(uri, info -> dxAbrir(uri, guardado, info)));
+        boton("Revisar cómo salí: encuadre, luz y sonido (usa dos solicitudes de tu clave)", () ->
+                conVideo(uri, info -> {
+                    dxElegir(uri, guardado, info);
+                    dxRevisar = true;
+                    conClave(this::dxDescribir, this::dxPantalla);
+                }));
+        boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        botonEliminar(uri, true);
+        botonesDelVideo(uri, guardado);
+        boton("Grabar otro video", this::cmPantalla);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    /** Las teclas de volumen disparan la cámara o terminan la grabación, sin que hable el lector. */
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        int k = e.getKeyCode();
+        if (cmVista != null && (k == android.view.KeyEvent.KEYCODE_VOLUME_UP
+                || k == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (e.getAction() == android.view.KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+                if (cmModo == Camara.VIDEO) cmGrabarOTerminar();
+                else cmTomar();
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
     private void cmEncender() {
         if (cmVista == null || !cmVista.isAvailable()) return;
         int r = getWindowManager().getDefaultDisplay().getRotation();
         try {
-            camara.abrir(cmVista.getSurfaceTexture(), cmFrontal, r * 90);
+            camara.abrir(cmVista.getSurfaceTexture(), cmFrontal, r * 90, cmModo);
+            cmAplicarLuz(false);
             cmEstado.setText("Cámara lista.");
+            if (cmBotonGrabar != null) cmBotonGrabar.setText("Empezar a grabar");
             cmUltimo = "";
             cmCuenta = 0;
         } catch (Exception e) {
@@ -5006,17 +5222,37 @@ public class MainActivity extends Activity {
     private void cmLatido(final int id) {
         contenido.postDelayed(() -> {
             if (id != pantallaId || cmVista == null) return;
-            if (!cmGuiar || !camara.abierta() || camara.ocupada() || !cmVista.isAvailable()
-                    || cmVista.getWidth() <= 0) {
+            if (!cmGuiar || !camara.abierta() || camara.ocupada() || camara.grabando()
+                    || cmPreparando || !cmVista.isAvailable() || cmVista.getWidth() <= 0) {
                 cmLatido(id);
                 return;
             }
-            final android.graphics.Bitmap cuadro = cmVista.getBitmap(320,
-                    320 * cmVista.getHeight() / cmVista.getWidth() / 2 * 2);
+            final boolean hoja = cmModo == Camara.DOCUMENTO;
+            final boolean sinLuz = !cmLuz;
+            final int lado = hoja ? 120 : 320;
+            final android.graphics.Bitmap cuadro = cmVista.getBitmap(lado,
+                    lado * cmVista.getHeight() / cmVista.getWidth() / 2 * 2);
             new Thread(() -> {
                 String m = null;
                 try {
-                    m = Camara.consejo(Camara.buscar(cuadro));
+                    int w = cuadro.getWidth();
+                    int h = cuadro.getHeight();
+                    int[] px = new int[w * h];
+                    cuadro.getPixels(px, 0, w, 0, 0, w, h);
+                    long suma = 0;
+                    for (int i = 0; i < px.length; i++) {
+                        px[i] = (((px[i] >> 16) & 255) * 30 + ((px[i] >> 8) & 255) * 59
+                                + (px[i] & 255) * 11) / 100;
+                        suma += px[i];
+                    }
+                    if (hoja) {
+                        m = Documento.consejo(px, w, h);
+                    } else {
+                        m = Camara.consejo(Camara.buscar(cuadro));
+                        if (sinLuz && suma / px.length < 60) {
+                            m = "Hay poca luz. Enciende la luz o ponte frente a una ventana.";
+                        }
+                    }
                 } catch (Throwable e) {
                     Registro.error("la guía de la cámara", e);
                 } finally {
@@ -5025,7 +5261,7 @@ public class MainActivity extends Activity {
                 final String consejo = m;
                 runOnUiThread(() -> {
                     if (id != pantallaId || cmVista == null || !cmGuiar) return;
-                    if (consejo != null) cmIndicar(consejo);
+                    if (consejo != null && !camara.grabando() && !cmPreparando) cmIndicar(consejo);
                     cmLatido(id);
                 });
             }).start();
@@ -5035,8 +5271,8 @@ public class MainActivity extends Activity {
     private void cmIndicar(String m) {
         if (!camara.abierta() || camara.ocupada()) return;
         long ahora = System.currentTimeMillis();
-        boolean bien = Camara.BIEN.equals(m);
-        if (cmSola && bien) {
+        boolean bien = Camara.BIEN.equals(m) || Documento.BIEN.equals(m);
+        if (cmSola && bien && cmModo != Camara.VIDEO) {
             // Tres miradas seguidas en buen lugar: cuenta hablada y foto.
             cmCuenta++;
             cmUltimo = m;
@@ -5096,6 +5332,15 @@ public class MainActivity extends Activity {
         guia("Listo. " + t);
         texto("Si la describes, la foto se envía a Gemini. Con la clave gratuita, Google puede usar "
                 + "ese contenido.");
+        if (cmModo == Camara.DOCUMENTO) {
+            boton("Leer el texto del documento con Gemini", () -> {
+                dsReiniciar();
+                dsUri = uri;
+                dsNombre = guardado;
+                conClave(() -> dsDescribir(() -> cmResultado(uri, nombre), true),
+                        () -> cmResultado(uri, nombre));
+            });
+        }
         boton("Describir la foto y hacerle preguntas", () -> {
             dsReiniciar();
             dsUri = uri;
@@ -6554,6 +6799,11 @@ public class MainActivity extends Activity {
     }
 
     private void dsDescribir(final Runnable volverAqui) {
+        dsDescribir(volverAqui, false);
+    }
+
+    /** leer: en vez de describir la imagen, transcribe el texto del documento (versión 2.13). */
+    private void dsDescribir(final Runnable volverAqui, final boolean leer) {
         final Uri u = dsUri;
         final String clave = claveGemini();
         final int detalle = prefs.getInt("desc_detalle", 0);
@@ -6564,8 +6814,10 @@ public class MainActivity extends Activity {
                 "Estoy enviando la imagen a Gemini. Mantén la aplicación abierta.",
                 (p, c) -> {
                     String[] modelos = Gemini.orden(clave, true);
-                    resultado[0] = Gemini.describirYConversar(this, u, clave, modelos, detalle,
-                            idioma, conversacion, c);
+                    resultado[0] = leer
+                            ? Gemini.leerDocumento(this, u, clave, modelos, idioma, conversacion, c)
+                            : Gemini.describirYConversar(this, u, clave, modelos, detalle, idioma,
+                                    conversacion, c);
                     p.porcentaje(100);
                 },
                 () -> {
@@ -8104,7 +8356,10 @@ public class MainActivity extends Activity {
     private int uvSonidoTipo = 0;
 
     private boolean uvConAudio() {
-        return !uvClips.isEmpty() && uvClips.get(0).conAudio;
+        for (Unir.Clip c : uvClips) {
+            if (c.conAudio) return true;
+        }
+        return false;
     }
 
     private void uvBloqueTransicion(final Runnable refrescar) {
@@ -8141,8 +8396,9 @@ public class MainActivity extends Activity {
     private String uvProblema() {
         String p = Unir.revisar(uvClips);
         if (p.isEmpty()) return "";
-        return "No se pueden unir tal como están. " + p + " Quita ese video o elige otro grabado con "
-                + "la misma cámara y los mismos ajustes.";
+        return "Los videos tienen formatos distintos. " + p + " Se pueden unir igual: la aplicación "
+                + "los convierte al tamaño del primero, con barras negras si hace falta. Tarda "
+                + "bastante más.";
     }
 
     private void uvBloqueVideos(final Runnable refrescar) {
@@ -8228,10 +8484,7 @@ public class MainActivity extends Activity {
             return;
         }
         String p = uvProblema();
-        if (!p.isEmpty()) {
-            texto(p);
-            return;
-        }
+        if (!p.isEmpty()) texto(p);
         texto("Se unirán " + uvClips.size() + " videos, que duran juntos " + Unir.texto(uvTotalSeg())
                 + ". El video final ocupa casi lo mismo que todos los originales juntos, así que "
                 + "revisa que tengas espacio en el teléfono.");
@@ -8256,7 +8509,8 @@ public class MainActivity extends Activity {
         final long medioUs = Math.round(UV_DURACIONES[uvTransDur] * 500000);
         final boolean sonido = uvSonido && uvConAudio();
         final int tipo = uvSonidoTipo;
-        final boolean rapido = transicion == 0 && !sonido;
+        final boolean convertir = !Unir.revisar(lista).isEmpty();
+        final boolean rapido = transicion == 0 && !sonido && !convertir;
         final Uri[] resultado = new Uri[1];
         trabajar("Uniendo los videos",
                 rapido ? "Estoy copiando los videos uno detrás de otro. No se vuelven a comprimir, así "
@@ -8266,8 +8520,17 @@ public class MainActivity extends Activity {
                 (p, c) -> {
                     try {
                         tmp.delete();
-                        long[] uniones = Unir.unir(this, lista, tmp,
-                                escalar(p, 0, rapido ? 90 : 15), c);
+                        long[] uniones;
+                        if (convertir) {
+                            List<FotoEnVideo.Pieza> piezas = new ArrayList<>();
+                            for (Unir.Clip k : lista) {
+                                piezas.add(new FotoEnVideo.Pieza(k.uri, 0, Long.MAX_VALUE));
+                            }
+                            uniones = FotoEnVideo.unirConvirtiendo(this, piezas, 0, imagen, pcm, m4a,
+                                    tmp, escalar(p, 0, transicion > 0 || sonido ? 15 : 90), c);
+                        } else {
+                            uniones = Unir.unir(this, lista, tmp, escalar(p, 0, rapido ? 90 : 15), c);
+                        }
                         File listo = tmp;
                         if (!rapido) {
                             Uri unido = Uri.fromFile(tmp);
@@ -8339,10 +8602,10 @@ public class MainActivity extends Activity {
 
     private void uvInicio() {
         nuevaPantalla("Unir videos", this::mostrarMenu);
-        String t = "Vamos a unir varios videos del teléfono en uno solo. Los videos se copian uno "
-                + "detrás de otro, sin volver a comprimirlos: es rápido y no pierden calidad. Para "
-                + "que se puedan unir, tienen que estar grabados con la misma cámara y los mismos "
-                + "ajustes, con el mismo tamaño. Te guiaré en dos pasos: elegir los videos y guardar.";
+        String t = "Vamos a unir varios videos del teléfono en uno solo. Si todos tienen el mismo "
+                + "formato se copian tal cual: es rápido y no pierden calidad. Si son distintos, la "
+                + "aplicación los convierte al tamaño del primero, y eso tarda más. Te guiaré en dos "
+                + "pasos: elegir los videos y guardar.";
         texto(t);
         guia(t);
         boton("Comenzar", this::uvPasoVideos);
@@ -8356,7 +8619,7 @@ public class MainActivity extends Activity {
         texto(t);
         guia(t);
         uvBloqueVideos(this::uvPasoVideos);
-        if (uvClips.size() >= 2 && uvProblema().isEmpty()) {
+        if (uvClips.size() >= 2) {
             boton("Siguiente: guardar", this::uvPasoGuardar);
         }
         boton("Atrás", this::uvInicio);
@@ -8378,6 +8641,174 @@ public class MainActivity extends Activity {
         uvBloqueVideos(this::uvManual);
         encabezado("Guardar");
         uvBloqueExportar(this::uvManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // PONER UN VIDEO DENTRO DE OTRO (versión 2.13, sugerencia de Val, de Venezuela)
+    // =====================================================================
+
+    private Uri icPrincipal;
+    private Uri icClip;
+    private String icNombre;
+    private String icNombreClip;
+    private Video.Info icInfo;
+    private Marcas icMarcas; // null si el video principal no tiene sonido
+    private long icMomentoMs = -1;
+
+    private void icInicio() {
+        nuevaPantalla("Poner un video dentro de otro", this::mostrarMenu);
+        String t = "Elige un video principal, por ejemplo uno que creaste con imágenes, y otro para "
+                + "ponerlo en el momento que quieras. Pueden tener formatos distintos: el resultado "
+                + "usa el tamaño del principal. Se vuelve a comprimir, así que los videos largos "
+                + "tardan.";
+        texto(t);
+        guia(t);
+        texto(icPrincipal == null ? "Video principal: todavía no lo elegiste."
+                : "Video principal: " + icNombre + ".");
+        boton("Elegir el video principal", () -> elegirVideo((u, i) -> {
+            icPrincipal = u;
+            icInfo = i;
+            icNombre = nombreDe(u);
+            icMomentoMs = -1;
+            icMarcas = null;
+            if (!i.audio) {
+                icInicio();
+                return;
+            }
+            final File pcm = cache("intercalar_escucha.pcm");
+            prepararAudio(u, icNombre, pcm, marcos -> {
+                icMarcas = new Marcas(pcm, marcos);
+                icInicio();
+            }, this::icInicio);
+        }, this::icInicio));
+        texto(icClip == null ? "Video para poner dentro: todavía no lo elegiste."
+                : "Video para poner dentro: " + icNombreClip + ".");
+        boton("Elegir el video para poner dentro", () -> elegirVideo((u, i) -> {
+            icClip = u;
+            icNombreClip = nombreDe(u);
+            icInicio();
+        }, this::icInicio));
+        if (icPrincipal != null && icClip != null) boton("Siguiente: elegir el momento",
+                this::icPasoMomento);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void icPasoMomento() {
+        nuevaPantalla("Elegir el momento", this::icInicio);
+        String t = "¿En qué momento del video principal entra el otro video?";
+        texto(t);
+        guia(t);
+        boton("Al principio", () -> {
+            icMomentoMs = 0;
+            icPasoGuardar();
+        });
+        boton("Al final", () -> {
+            icMomentoMs = Math.round(icInfo.seg * 1000);
+            icPasoGuardar();
+        });
+        if (icMarcas != null) {
+            encabezado("En otro momento, escuchando");
+            final SeekBar[] posicion = new SeekBar[1];
+            bloqueReproductor(icMarcas, posicion, null);
+            boton("Ponerlo en el momento donde voy", () -> {
+                icMomentoMs = momentoActual(icMarcas) * 1000 / Audio.HZ;
+                icPasoGuardar();
+            });
+        } else {
+            encabezado("En otro momento");
+            final EditText campo = campoNombre("Momento, como minutos y segundos, por ejemplo 1:05",
+                    "");
+            boton("Ponerlo en ese momento", () -> {
+                double s = leerTiempo(campo.getText().toString());
+                if (s < 0) {
+                    aviso("No entendí el tiempo. Escríbelo como 1:05.");
+                    return;
+                }
+                icMomentoMs = Math.round(Math.min(s, icInfo.seg) * 1000);
+                icPasoGuardar();
+            });
+        }
+        boton("Atrás", this::icInicio);
+    }
+
+    private void icPasoGuardar() {
+        nuevaPantalla("Guardar el video", this::icPasoMomento);
+        String t = icNombreClip + " entrará en " + rvTiempo(icMomentoMs) + " de " + icNombre + ".";
+        texto(t);
+        guia(t);
+        final EditText nombre = campoNombre("Nombre del video",
+                sinExtension(icNombre) + " con video dentro");
+        boton("Crear y guardar el video", () ->
+                icExportar(nombreArchivo(nombre.getText().toString(), "Video combinado") + ".mp4"));
+        boton("Atrás", this::icPasoMomento);
+    }
+
+    private void icExportar(final String nombre) {
+        final long corte = icMomentoMs * 1000;
+        final long total = Math.round(icInfo.seg * 1000000);
+        final List<FotoEnVideo.Pieza> piezas = new ArrayList<>();
+        // Menos de dos décimas de un extremo cuenta como el extremo.
+        final boolean alPrincipio = corte < 200000;
+        final boolean alFinal = corte > total - 200000;
+        if (!alPrincipio) {
+            piezas.add(new FotoEnVideo.Pieza(icPrincipal, 0, alFinal ? Long.MAX_VALUE : corte));
+        }
+        piezas.add(new FotoEnVideo.Pieza(icClip, 0, Long.MAX_VALUE));
+        if (!alFinal) {
+            piezas.add(new FotoEnVideo.Pieza(icPrincipal, alPrincipio ? 0 : corte, Long.MAX_VALUE));
+        }
+        final int base = alPrincipio ? 1 : 0; // la pieza del video principal que da el tamaño
+        final File imagen = cache("intercalar_imagen.mp4");
+        final File pcm = cache("intercalar.pcm");
+        final File m4a = cache("intercalar.m4a");
+        final File fin = cache("intercalar_final.mp4");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Creando el video", "Estoy juntando los videos. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        FotoEnVideo.unirConvirtiendo(this, piezas, base, imagen, pcm, m4a, fin,
+                                escalar(p, 0, 95), c);
+                        resultado[0] = Audio.guardar(this, fin, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        imagen.delete();
+                        pcm.delete();
+                        m4a.delete();
+                        fin.delete();
+                    }
+                },
+                () -> icResultado(resultado[0], nombre), this::icPasoGuardar);
+    }
+
+    private void icResultado(final Uri uri, String nombre) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        nuevaPantalla("Video guardado", this::mostrarMenu);
+        String t = "Tu video se guardó en la carpeta Películas, dentro de la carpeta " + Audio.CARPETA
+                + ", con el nombre " + guardado + ".";
+        texto(t);
+        guia("Listo. " + t);
+        boton("Ver el video", () -> abrirArchivo(uri, "video/mp4"));
+        boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        botonEliminar(uri, true);
+        botonesDelVideo(uri, guardado);
+        boton("Poner otro video dentro de este", () ->
+                conVideo(uri, info -> {
+                    icPrincipal = uri;
+                    icInfo = info;
+                    icNombre = guardado;
+                    icClip = null;
+                    icMarcas = null;
+                    if (!info.audio) {
+                        icInicio();
+                        return;
+                    }
+                    final File pcm = cache("intercalar_escucha.pcm");
+                    prepararAudio(uri, guardado, pcm, marcos -> {
+                        icMarcas = new Marcas(pcm, marcos);
+                        icInicio();
+                    }, this::icInicio);
+                }));
         boton("Volver al menú", this::mostrarMenu);
     }
 
@@ -13481,6 +13912,10 @@ public class MainActivity extends Activity {
     private String dxTexto;
     private JSONArray dxContenidos = new JSONArray();
     private final ArrayList<String[]> dxPreguntas = new ArrayList<>();
+    private boolean dxRevisar = false; // versión 2.13: revisar un video grabado con la cámara
+    private static final String DX_REVISION = "Me grabé yo mismo y no puedo ver el video. Dime si "
+            + "salgo completo y centrado, si hay suficiente luz, si la imagen se mueve o se ve "
+            + "borrosa, si se me oye claro y qué cambiaría para grabarlo mejor.";
 
     private void dxElegir(Uri u, String nombre, Video.Info info) {
         dxUri = u;
@@ -13489,6 +13924,7 @@ public class MainActivity extends Activity {
         dxTexto = null;
         dxContenidos = new JSONArray();
         dxPreguntas.clear();
+        dxRevisar = false;
     }
 
     private void dxAbrir(Uri u, String nombre, Video.Info info) {
@@ -13548,18 +13984,28 @@ public class MainActivity extends Activity {
             // se usa MP4
         }
         final String mime = tipo != null && tipo.startsWith("video/") ? tipo : "video/mp4";
+        final boolean revisar = dxRevisar;
+        final String[] revision = new String[1];
         trabajar("Describiendo el video", "Primero envío el video a Google y después Gemini lo "
                 + "mira. Puede tardar varios minutos. Mantén la aplicación abierta.",
                 (p, c) -> {
                     JSONObject subido = Gemini.subirVideo(this, video, mime, clave, p, c);
                     r[0] = Gemini.describirVideo(subido, clave, Gemini.orden(clave, false),
                             detalle, idioma, contenidos, c);
+                    if (revisar) {
+                        revision[0] = Gemini.preguntarSobreVideo(clave, Gemini.orden(clave, false),
+                                contenidos, DX_REVISION, idioma, c);
+                    }
                     p.porcentaje(100);
                 },
                 () -> {
                     dxTexto = r[0];
                     dxContenidos = contenidos;
                     dxPreguntas.clear();
+                    dxRevisar = false;
+                    if (revision[0] != null) {
+                        dxPreguntas.add(new String[] {"Cómo salí en el video", revision[0]});
+                    }
                     dxResultado(true);
                 }, this::dxPantalla);
     }

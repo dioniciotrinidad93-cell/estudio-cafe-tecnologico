@@ -7,10 +7,13 @@ import android.graphics.Matrix;
 import android.graphics.PointF;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
+import android.media.CamcorderProfile;
+import android.media.MediaRecorder;
 import android.media.ExifInterface;
 import android.media.FaceDetector;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.util.List;
 
 /**
@@ -29,6 +32,18 @@ final class Camara {
     private Camera camara;
     private boolean frontal;
     private boolean ocupada = false;
+    private int id;
+    private int orientacion;
+    private MediaRecorder grabador;
+    private File archivo;
+
+    /** Para qué se abre la cámara (versión 2.13). */
+    static final int FOTO = 0;
+    static final int VIDEO = 1;
+    static final int DOCUMENTO = 2;
+
+    /** Lo más largo que se graba de una vez. */
+    static final int MAX_MINUTOS = 10;
 
     boolean abierta() {
         return camara != null;
@@ -40,22 +55,15 @@ final class Camara {
     }
 
     /** Abre la cámara pedida sobre la superficie. giroPantalla es 0, 90, 180 o 270. */
-    void abrir(SurfaceTexture superficie, boolean quieroFrontal, int giroPantalla) throws Exception {
+    void abrir(SurfaceTexture superficie, boolean quieroFrontal, int giroPantalla, int modo)
+            throws Exception {
         cerrar();
         Camera.CameraInfo info = new Camera.CameraInfo();
         int total = Camera.getNumberOfCameras();
         if (total == 0) throw new Exception("Este teléfono no tiene cámara disponible.");
-        int id = 0;
-        int lado = quieroFrontal ? Camera.CameraInfo.CAMERA_FACING_FRONT
-                : Camera.CameraInfo.CAMERA_FACING_BACK;
-        for (int i = 0; i < total; i++) {
-            Camera.getCameraInfo(i, info);
-            if (info.facing == lado) {
-                id = i;
-                break;
-            }
-        }
+        id = numero(quieroFrontal);
         Camera.getCameraInfo(id, info);
+        orientacion = info.orientation;
         frontal = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT;
         Camera c;
         try {
@@ -66,16 +74,24 @@ final class Camara {
         try {
             Camera.Parameters p = c.getParameters();
             Camera.Size vista = elegir(p.getSupportedPreviewSizes(), 1280);
-            Camera.Size foto = elegir(p.getSupportedPictureSizes(), 2600);
+            Camera.Size foto = elegir(p.getSupportedPictureSizes(), modo == DOCUMENTO ? 3300 : 2600);
+            if (modo == VIDEO) {
+                CamcorderProfile perfil = perfil(id);
+                for (Camera.Size s : p.getSupportedPreviewSizes()) {
+                    if (s.width == perfil.videoFrameWidth && s.height == perfil.videoFrameHeight) {
+                        vista = s;
+                    }
+                }
+                p.setRecordingHint(true);
+            }
             p.setPreviewSize(vista.width, vista.height);
             p.setPictureSize(foto.width, foto.height);
             p.setRotation(frontal ? (info.orientation + giroPantalla) % 360
                     : (info.orientation - giroPantalla + 360) % 360);
             List<String> enfoques = p.getSupportedFocusModes();
-            if (enfoques != null
-                    && enfoques.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
-                p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
-            }
+            String enfoque = modo == VIDEO ? Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
+                    : Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE;
+            if (enfoques != null && enfoques.contains(enfoque)) p.setFocusMode(enfoque);
             c.setParameters(p);
             int giro = frontal ? (360 - (info.orientation + giroPantalla) % 360) % 360
                     : (info.orientation - giroPantalla + 360) % 360;
@@ -87,6 +103,116 @@ final class Camara {
             throw new Exception("No pude encender la cámara en este teléfono.");
         }
         camara = c;
+    }
+
+    private static int numero(boolean frontal) {
+        Camera.CameraInfo info = new Camera.CameraInfo();
+        int lado = frontal ? Camera.CameraInfo.CAMERA_FACING_FRONT
+                : Camera.CameraInfo.CAMERA_FACING_BACK;
+        for (int i = 0; i < Camera.getNumberOfCameras(); i++) {
+            Camera.getCameraInfo(i, info);
+            if (info.facing == lado) return i;
+        }
+        return 0;
+    }
+
+    /** 720p si el teléfono lo tiene; si no, 480p o lo mejor que ofrezca. */
+    private static CamcorderProfile perfil(int id) {
+        if (CamcorderProfile.hasProfile(id, CamcorderProfile.QUALITY_720P)) {
+            return CamcorderProfile.get(id, CamcorderProfile.QUALITY_720P);
+        }
+        if (CamcorderProfile.hasProfile(id, CamcorderProfile.QUALITY_480P)) {
+            return CamcorderProfile.get(id, CamcorderProfile.QUALITY_480P);
+        }
+        return CamcorderProfile.get(id, CamcorderProfile.QUALITY_HIGH);
+    }
+
+    /** Alto entre ancho de la vista con el teléfono en vertical. */
+    static float proporcion(boolean frontal, int modo) {
+        if (modo == VIDEO) {
+            try {
+                CamcorderProfile p = perfil(numero(frontal));
+                return (float) p.videoFrameWidth / p.videoFrameHeight;
+            } catch (Exception e) {
+                return 16f / 9f;
+            }
+        }
+        return 4f / 3f;
+    }
+
+    /** Enciende o apaga la luz continua. Devuelve false si esta cámara no la tiene. */
+    boolean luz(boolean encendida) {
+        if (camara == null) return false;
+        try {
+            Camera.Parameters p = camara.getParameters();
+            List<String> modos = p.getSupportedFlashModes();
+            if (modos == null || !modos.contains(Camera.Parameters.FLASH_MODE_TORCH)) return false;
+            p.setFlashMode(encendida ? Camera.Parameters.FLASH_MODE_TORCH
+                    : Camera.Parameters.FLASH_MODE_OFF);
+            camara.setParameters(p);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    boolean grabando() {
+        return grabador != null;
+    }
+
+    /** Empieza a grabar video con sonido en salida. alLimite se llama al cumplir el máximo. */
+    void grabar(File salida, int giroPantalla, final Runnable alLimite) throws Exception {
+        if (camara == null || grabador != null) throw new Exception("La cámara no está lista.");
+        MediaRecorder r = new MediaRecorder();
+        try {
+            camara.unlock();
+            r.setCamera(camara);
+            r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
+            r.setVideoSource(MediaRecorder.VideoSource.CAMERA);
+            r.setProfile(perfil(id));
+            r.setOutputFile(salida.getAbsolutePath());
+            r.setOrientationHint(frontal ? (orientacion + giroPantalla) % 360
+                    : (orientacion - giroPantalla + 360) % 360);
+            r.setMaxDuration(MAX_MINUTOS * 60 * 1000);
+            r.setOnInfoListener((mr, que, extra) -> {
+                if (que == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) alLimite.run();
+            });
+            r.prepare();
+            r.start();
+        } catch (Exception e) {
+            r.release();
+            salida.delete();
+            try {
+                camara.lock();
+            } catch (Exception ignorada) {
+                // nada
+            }
+            throw new Exception("No pude empezar a grabar. Puede que otra aplicación esté usando la "
+                    + "cámara o el micrófono.");
+        }
+        grabador = r;
+        archivo = salida;
+    }
+
+    /** Termina la grabación. Devuelve el archivo, o null si no quedó nada que guardar. */
+    File terminarGrabacion() {
+        if (grabador == null) return null;
+        File f = archivo;
+        try {
+            grabador.stop();
+        } catch (RuntimeException e) {
+            // Pasa cuando se detiene antes de que haya un cuadro grabado.
+            f.delete();
+            f = null;
+        }
+        grabador.release();
+        grabador = null;
+        try {
+            camara.lock();
+        } catch (Exception ignorada) {
+            // nada
+        }
+        return f;
     }
 
     /** El tamaño más grande con forma 4 a 3 que no pase de maximo; si no hay, el primero. */
@@ -101,6 +227,7 @@ final class Camara {
     }
 
     void cerrar() {
+        terminarGrabacion();
         ocupada = false;
         if (camara == null) return;
         try {

@@ -26,6 +26,11 @@ import com.google.mlkit.vision.segmentation.Segmenter;
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.io.RandomAccessFile;
+import java.io.OutputStream;
+import java.io.FileOutputStream;
+import java.io.BufferedOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
@@ -1879,6 +1884,284 @@ final class FotoEnVideo {
                 }
             }
             if (!bien) salida.delete();
+        }
+    }
+
+    // ---------- Unir videos de formatos distintos (versión 2.13) ----------
+
+    /** Un trozo de un video, de desdeUs a hastaUs (Long.MAX_VALUE: hasta el final). */
+    static final class Pieza {
+        final Uri uri;
+        final long desdeUs;
+        final long hastaUs;
+
+        Pieza(Uri uri, long desdeUs, long hastaUs) {
+            this.uri = uri;
+            this.desdeUs = desdeUs;
+            this.hastaUs = hastaUs;
+        }
+    }
+
+    /**
+     * Une las piezas volviendo a codificar la imagen en una sola pasada, al tamaño de la pieza base,
+     * con barras negras cuando la forma no coincide. El sonido se junta aparte, ajustado a lo que
+     * dura cada pieza. Devuelve en qué microsegundo empieza cada pieza a partir de la segunda.
+     */
+    static long[] unirConvirtiendo(Context c, List<Pieza> piezas, int base, File imagen, File pcm,
+            File m4a, File salida, Audio.Progreso prog, Audio.Cancelado can) throws Exception {
+        List<Video.Info> infos = new ArrayList<>();
+        long estimado = 0;
+        boolean conSonido = false;
+        for (Pieza p : piezas) {
+            Video.Info i = Video.info(c, p.uri);
+            infos.add(i);
+            estimado += Math.max(1, Math.min(p.hastaUs, Math.round(i.seg * 1000000)) - p.desdeUs);
+            if (i.audio) conSonido = true;
+        }
+        final long[] largos = new long[piezas.size()];
+        Salida s = new Salida();
+        try {
+            // El tamaño y el formato de salida salen de la pieza base.
+            Video.Info ib = infos.get(base);
+            int[] tb = tamanoBase(ib, LADO_MAX);
+            int bw = acostado(ib.giro) ? tb[1] : tb[0];
+            int bh = acostado(ib.giro) ? tb[0] : tb[1];
+            MediaExtractor eb = new MediaExtractor();
+            try {
+                eb.setDataSource(c, piezas.get(base).uri, null);
+                int p = pista(eb, "video/");
+                if (p < 0) throw new Exception("No pude leer la imagen del video.");
+                MediaFormat fv = eb.getTrackFormat(p);
+                for (int lado : new int[] {LADO_MAX, 1280, 854}) {
+                    double f = Math.min(1.0, (double) lado / Math.max(bw, bh));
+                    s.w = Math.max(16, (int) Math.round(bw * f) & ~15);
+                    s.h = Math.max(16, (int) Math.round(bh * f) & ~15);
+                    s.enc = crearCodificador(c, piezas.get(base).uri, fv, s.w, s.h);
+                    if (s.enc != null) break;
+                }
+            } finally {
+                cerrar(eb);
+            }
+            if (s.enc == null) {
+                throw new Exception("El codificador de video del teléfono no aceptó el tamaño.");
+            }
+            s.enc.start();
+            imagen.delete();
+            s.mx = new MediaMuxer(imagen.getAbsolutePath(),
+                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            long inicio = 0;
+            for (int k = 0; k < piezas.size(); k++) {
+                largos[k] = ponerPieza(c, piezas.get(k), infos.get(k), s, inicio, estimado, prog, can);
+                inicio += largos[k];
+            }
+            s.terminar(can);
+        } finally {
+            s.cerrar();
+        }
+
+        long total = 0;
+        long[] uniones = new long[piezas.size() - 1];
+        for (int k = 0; k < piezas.size(); k++) {
+            if (k > 0) uniones[k - 1] = total;
+            total += largos[k];
+        }
+        if (conSonido) {
+            juntarSonido(c, piezas, infos, largos, pcm, can);
+            Audio.pcmAM4a(pcm, m4a, null, can);
+        }
+        ponerSonido(c, imagen, piezas.get(base).uri, conSonido ? m4a : null, false, 0,
+                total / 1e6, salida, can);
+        if (prog != null) prog.porcentaje(100);
+        return uniones;
+    }
+
+    /** Decodifica una pieza y entrega sus cuadros al codificador. Devuelve cuánto duró. */
+    private static long ponerPieza(Context c, Pieza pieza, Video.Info info, Salida s, long inicio,
+            long estimado, Audio.Progreso prog, Audio.Cancelado can) throws Exception {
+        MediaExtractor ex = new MediaExtractor();
+        MediaCodec dec = null;
+        try {
+            ex.setDataSource(c, pieza.uri, null);
+            int p = pista(ex, "video/");
+            if (p < 0) throw new Exception("No pude leer la imagen de uno de los videos.");
+            ex.selectTrack(p);
+            MediaFormat fv = ex.getTrackFormat(p);
+            int transferencia = entero(fv, MediaFormat.KEY_COLOR_TRANSFER, 0);
+            if (transferencia == MediaFormat.COLOR_TRANSFER_ST2084
+                    || transferencia == MediaFormat.COLOR_TRANSFER_HLG) {
+                throw new Exception("Uno de los videos está grabado en HDR y todavía no puedo "
+                        + "convertirlo.");
+            }
+            final long origen = Math.max(0, ex.getSampleTime());
+            if (pieza.desdeUs > 0) {
+                ex.seekTo(origen + pieza.desdeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            }
+            int[] t = tamanoBase(info, LADO_MAX);
+            final int w = t[0];
+            final int h = t[1];
+            final int vw = acostado(info.giro) ? h : w;
+            final int vh = acostado(info.giro) ? w : h;
+            // El mismo mapa de las barras negras de la versión 2.10 sirve para cualquier forma.
+            final int[] mapaY = mapaHorizontal(info.giro, w, h, vw, vh, s.w, s.h, 0);
+            final int[] mapaC = mapaHorizontal(info.giro, w / 2, h / 2, vw / 2, vh / 2,
+                    s.w / 2, s.h / 2, 0);
+            Cuadro leido = new Cuadro(w, h);
+            Cuadro listo = new Cuadro(s.w, s.h);
+            fv.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
+            try {
+                dec = MediaCodec.createDecoderByType(fv.getString(MediaFormat.KEY_MIME));
+                dec.configure(fv, null, null, 0);
+            } catch (Exception e) {
+                throw new Exception("Este teléfono no puede leer la imagen de uno de los videos.");
+            }
+            dec.start();
+            boolean finEntrada = false;
+            boolean finSalida = false;
+            long ultimo = -1;
+            long paso = 33333;
+            int ultimoPct = -1;
+            long limite = System.currentTimeMillis() + 30000;
+            MediaCodec.BufferInfo bi = new MediaCodec.BufferInfo();
+            while (!finSalida) {
+                if (can != null && can.si()) throw new Audio.Cancelacion();
+                if (!finEntrada) {
+                    int i = dec.dequeueInputBuffer(5000);
+                    if (i >= 0) {
+                        ByteBuffer b = dec.getInputBuffer(i);
+                        int n = ex.readSampleData(b, 0);
+                        if (n < 0) {
+                            dec.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            finEntrada = true;
+                        } else {
+                            dec.queueInputBuffer(i, 0, n, ex.getSampleTime(), 0);
+                            ex.advance();
+                        }
+                        limite = System.currentTimeMillis() + 30000;
+                    }
+                }
+                int o = dec.dequeueOutputBuffer(bi, 5000);
+                if (o >= 0) {
+                    limite = System.currentTimeMillis() + 30000;
+                    long pts = bi.presentationTimeUs - origen;
+                    if (bi.size > 0 && pts >= pieza.hastaUs) {
+                        finSalida = true;
+                    } else if (bi.size > 0 && pts >= pieza.desdeUs) {
+                        Image im = dec.getOutputImage(o);
+                        if (im == null) {
+                            throw new Exception("Este teléfono no permite leer los cuadros de uno de "
+                                    + "los videos.");
+                        }
+                        try {
+                            leerCuadro(im, leido, w, h);
+                        } finally {
+                            im.close();
+                        }
+                        for (int i = 0; i < mapaY.length; i++) {
+                            listo.y[i] = mapaY[i] < 0 ? 16 : leido.y[mapaY[i]];
+                        }
+                        for (int i = 0; i < mapaC.length; i++) {
+                            listo.u[i] = mapaC[i] < 0 ? (byte) 128 : leido.u[mapaC[i]];
+                            listo.v[i] = mapaC[i] < 0 ? (byte) 128 : leido.v[mapaC[i]];
+                        }
+                        long rel = pts - pieza.desdeUs;
+                        if (ultimo >= 0 && rel > ultimo) paso = Math.min(rel - ultimo, 200000);
+                        ultimo = rel;
+                        s.poner(listo, inicio + rel, can);
+                        if (prog != null && estimado > 0) {
+                            int pct = (int) Math.min(95, (inicio + rel) * 95 / estimado);
+                            if (pct != ultimoPct) {
+                                ultimoPct = pct;
+                                prog.porcentaje(pct);
+                            }
+                        }
+                    }
+                    dec.releaseOutputBuffer(o, false);
+                    if ((bi.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) finSalida = true;
+                }
+                if (System.currentTimeMillis() > limite) {
+                    throw new Exception("El teléfono dejó de leer uno de los videos.");
+                }
+            }
+            if (ultimo < 0) throw new Exception("No pude leer ningún cuadro de uno de los videos.");
+            long hastaCuadros = ultimo + paso;
+            long hastaPedido = Math.min(pieza.hastaUs, Math.round(info.seg * 1000000)) - pieza.desdeUs;
+            return Math.max(hastaCuadros, hastaPedido);
+        } finally {
+            if (dec != null) {
+                try {
+                    dec.stop();
+                } catch (Exception ignorada) {
+                    // nada
+                }
+                try {
+                    dec.release();
+                } catch (Exception ignorada) {
+                    // nada
+                }
+            }
+            cerrar(ex);
+        }
+    }
+
+    /**
+     * Escribe en pcm el sonido de las piezas, una tras otra, cada una exactamente de su largo: lo que
+     * falta queda en silencio. En cada borde hay un desvanecido de 5 milésimas para que no chasquee.
+     */
+    private static void juntarSonido(Context c, List<Pieza> piezas, List<Video.Info> infos,
+            long[] largos, File pcm, Audio.Cancelado can) throws Exception {
+        final int bm = Audio.BYTES_MARCO;
+        final long borde = Audio.HZ / 200;
+        File entero = new File(pcm.getPath() + ".pieza");
+        Uri leido = null;
+        long hechosUs = 0;
+        long escritos = 0;
+        try (OutputStream os = new BufferedOutputStream(new FileOutputStream(pcm), 1 << 16)) {
+            for (int k = 0; k < piezas.size(); k++) {
+                Pieza p = piezas.get(k);
+                hechosUs += largos[k];
+                long marcos = Math.round(hechosUs * (double) Audio.HZ / 1e6) - escritos;
+                escritos += marcos;
+                long hay = 0;
+                long desde = Math.round(p.desdeUs * (double) Audio.HZ / 1e6);
+                if (infos.get(k).audio) {
+                    if (!p.uri.equals(leido)) {
+                        entero.delete();
+                        Audio.decodificar(c, p.uri, entero, null, can);
+                        leido = p.uri;
+                    }
+                    hay = Math.max(0, Math.min(marcos, entero.length() / bm - desde));
+                }
+                byte[] buf = new byte[4096 * bm];
+                RandomAccessFile in = hay > 0 ? new RandomAccessFile(entero, "r") : null;
+                try {
+                    if (in != null) in.seek(desde * bm);
+                    long hecho = 0;
+                    while (hecho < marcos) {
+                        if (can != null && can.si()) throw new Audio.Cancelacion();
+                        int n = (int) Math.min(4096, marcos - hecho);
+                        Arrays.fill(buf, (byte) 0);
+                        if (hecho < hay) in.readFully(buf, 0, (int) Math.min(n, hay - hecho) * bm);
+                        for (int j = 0; j < n; j++) {
+                            long pos = hecho + j;
+                            long cerca = Math.min(pos, marcos - 1 - pos);
+                            if (cerca >= borde) continue;
+                            for (int b = j * bm; b < (j + 1) * bm; b += 2) {
+                                short v = (short) ((buf[b] & 255) | (buf[b + 1] << 8));
+                                v = (short) (v * cerca / borde);
+                                buf[b] = (byte) v;
+                                buf[b + 1] = (byte) (v >> 8);
+                            }
+                        }
+                        os.write(buf, 0, n * bm);
+                        hecho += n;
+                    }
+                } finally {
+                    if (in != null) in.close();
+                }
+            }
+        } finally {
+            entero.delete();
         }
     }
 }

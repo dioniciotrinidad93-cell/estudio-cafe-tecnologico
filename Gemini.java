@@ -755,6 +755,26 @@ final class Gemini {
         return r;
     }
 
+    /** Transcribe el texto de la foto de un documento y deja la conversación (versión 2.13). */
+    static String leerDocumento(Context c, Uri u, String clave, String[] modelos, int idioma,
+            JSONArray contenidos, Audio.Cancelado can) throws Exception {
+        byte[] jpg = Video.jpeg(c, u, 2048);
+        String p = "Esta es la foto de un documento que una persona ciega quiere leer. Copia todo el "
+                + "texto tal como está escrito, en su orden de lectura y en su idioma original, sin "
+                + "resumir ni corregir. Si alguna parte se corta, está borrosa o no se entiende, "
+                + "dilo al final, en " + lenguaDe(idioma) + ", y no la inventes. Si no hay texto, "
+                + "dilo. Responde en texto plano, sin Markdown.";
+        JSONArray partes = new JSONArray();
+        partes.put(texto(p));
+        partes.put(datos("image/jpeg", jpg));
+        JSONArray nueva = new JSONArray().put(turno("user", partes));
+        String r = generarContenidos(clave, modelos, nueva, 120, can);
+        while (contenidos.length() > 0) contenidos.remove(contenidos.length() - 1);
+        contenidos.put(nueva.get(0));
+        contenidos.put(turno("model", new JSONArray().put(texto(r))));
+        return r;
+    }
+
     /** Responde una pregunta sobre la imagen de la conversación y agrega la pregunta y la respuesta. */
     static String preguntarSobreImagen(String clave, String[] modelos, JSONArray contenidos,
             String pregunta, int idioma, Audio.Cancelado can) throws Exception {
