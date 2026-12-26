@@ -12,7 +12,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Lee las imágenes de una carpeta elegida con el selector de carpetas del teléfono (versión 1.2,
+ * Lee las imágenes (y desde la versión 2.14 los videos) de una carpeta elegida con el selector de
+ * carpetas del teléfono (versión 1.2,
  * idea inspirada en Alexander Martínez, de Colombia). Solo mira la carpeta elegida, no las
  * subcarpetas, y devuelve las imágenes ordenadas por nombre, con los números en su orden natural
  * (IMG_2 antes que IMG_10).
@@ -24,11 +25,14 @@ final class Carpeta {
     /** Máximo de imágenes que se toman de una carpeta. */
     static final int MAX_IMAGENES = 300;
 
+    /** Máximo de videos que se toman de una carpeta (versión 2.14). */
+    static final int MAX_VIDEOS = 60;
+
     static final class Resultado {
-        final List<Uri> imagenes = new ArrayList<>();
+        final List<Uri> archivos = new ArrayList<>();
         String nombre = "";
         int subcarpetas = 0;
-        int total = 0; // imágenes que tiene la carpeta, aunque solo se tomen las primeras
+        int total = 0; // archivos que tiene la carpeta, aunque solo se tomen las primeras
         boolean recortado = false;
     }
 
@@ -48,8 +52,20 @@ final class Carpeta {
         return false;
     }
 
-    /** Busca las imágenes de la carpeta. cancelar[0] en verdadero detiene la búsqueda. */
-    static Resultado imagenes(Context c, Uri arbol, boolean[] cancelar) throws Exception {
+    private static boolean esVideo(String mime, String nombre) {
+        if (mime != null && mime.startsWith("video/")) return true;
+        String n = nombre == null ? "" : nombre.toLowerCase(Locale.ROOT);
+        if (mime == null || mime.isEmpty() || "application/octet-stream".equals(mime)) {
+            return n.endsWith(".mp4") || n.endsWith(".m4v") || n.endsWith(".mov")
+                    || n.endsWith(".3gp") || n.endsWith(".mkv") || n.endsWith(".webm");
+        }
+        return false;
+    }
+
+    /**
+     * Busca las imágenes (o los videos) de la carpeta. cancelar[0] en verdadero detiene la búsqueda.
+     */
+    static Resultado leer(Context c, Uri arbol, boolean videos, boolean[] cancelar) throws Exception {
         Resultado r = new Resultado();
         String raiz = DocumentsContract.getTreeDocumentId(arbol);
         r.nombre = nombreDe(c, DocumentsContract.buildDocumentUriUsingTree(arbol, raiz));
@@ -67,7 +83,7 @@ final class Carpeta {
                 String mime = q.getString(2);
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                     r.subcarpetas++;
-                } else if (esImagen(mime, nombre)) {
+                } else if (videos ? esVideo(mime, nombre) : esImagen(mime, nombre)) {
                     Entrada e = new Entrada();
                     e.nombre = nombre == null ? "" : nombre;
                     e.uri = DocumentsContract.buildDocumentUriUsingTree(arbol, id);
@@ -83,11 +99,11 @@ final class Carpeta {
         });
         r.total = lista.size();
         for (Entrada e : lista) {
-            if (r.imagenes.size() >= MAX_IMAGENES) {
+            if (r.archivos.size() >= (videos ? MAX_VIDEOS : MAX_IMAGENES)) {
                 r.recortado = true;
                 break;
             }
-            r.imagenes.add(e.uri);
+            r.archivos.add(e.uri);
         }
         return r;
     }

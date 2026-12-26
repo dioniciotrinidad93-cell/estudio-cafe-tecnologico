@@ -1,1 +1,1 @@
-Versión 2.13: la cámara ya graba video con sonido, tiene luz y guía para fotografiar documentos y leer su texto. Une videos de formatos distintos y puedes poner un video dentro de otro. Lo de la cámara puede necesitar ajustes según el teléfono.
+Versión 2.14: pon un audio antes o después de un video sin mezclarlos, une todos los videos de una carpeta y junta dos personas en una foto con un resultado más natural.

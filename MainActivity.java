@@ -1058,7 +1058,7 @@ public class MainActivity extends Activity {
                 .setItems(opciones, (d, cual) -> {
                     if (cual == 0) elegirFotos(varias, alElegir);
                     else if (cual == 1) elegirArchivo(PEDIDO_IMAGENES, "image/*", varias, alElegir);
-                    else elegirCarpetaFotos(alElegir);
+                    else elegirCarpeta(false, alElegir);
                 })
                 .setNegativeButton("Cancelar", null)
                 .show();
@@ -1089,27 +1089,29 @@ public class MainActivity extends Activity {
     // ---------- Una carpeta entera de fotos (versión 1.2) ----------
 
     /** Abre el selector de carpetas y, con la carpeta elegida, ofrece agregar todas sus imágenes. */
-    private void elegirCarpetaFotos(final Consumer<List<Uri>> alElegir) {
+    private void elegirCarpeta(final boolean videos, final Consumer<List<Uri>> alElegir) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                 | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                 | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
         pedidoActual = PEDIDO_CARPETA;
-        alSeleccionar = arbol -> leerCarpeta(arbol.get(0), alElegir);
+        alSeleccionar = arbol -> leerCarpeta(arbol.get(0), videos, alElegir);
         try {
             startActivityForResult(i, PEDIDO_CARPETA);
         } catch (ActivityNotFoundException e) {
             alSeleccionar = null;
-            aviso("No encontré un selector de carpetas en el teléfono. Elige las imágenes desde "
-                    + "Archivos o desde Fotos.");
+            aviso("No encontré un selector de carpetas en el teléfono. Elige "
+                    + (videos ? "los videos" : "las imágenes") + " de otra forma.");
         }
     }
 
-    private void leerCarpeta(final Uri arbol, final Consumer<List<Uri>> alElegir) {
+    private void leerCarpeta(final Uri arbol, final boolean videos,
+            final Consumer<List<Uri>> alElegir) {
         final boolean[] cancelado = {false};
         final AlertDialog espera = new AlertDialog.Builder(this)
                 .setTitle("Leyendo la carpeta")
-                .setMessage("Estoy buscando las imágenes de la carpeta. Un momento.")
+                .setMessage("Estoy buscando " + (videos ? "los videos" : "las imágenes")
+                        + " de la carpeta. Un momento.")
                 .setNegativeButton("Cancelar", (d, w) -> cancelado[0] = true)
                 .setCancelable(false)
                 .create();
@@ -1118,9 +1120,9 @@ public class MainActivity extends Activity {
             Carpeta.Resultado res = null;
             String error = null;
             try {
-                res = Carpeta.imagenes(this, arbol, cancelado);
+                res = Carpeta.leer(this, arbol, videos, cancelado);
             } catch (Throwable e) {
-                Registro.error("leer una carpeta de imágenes", e);
+                Registro.error("leer una carpeta", e);
                 error = textoError(e);
             }
             final Carpeta.Resultado r = res;
@@ -1137,28 +1139,33 @@ public class MainActivity extends Activity {
                     return;
                 }
                 String nombre = r.nombre.isEmpty() ? "" : " «" + r.nombre + "»";
-                if (r.imagenes.isEmpty()) {
-                    aviso("No encontré imágenes en la carpeta" + nombre + "."
+                String uno = videos ? "video" : "imagen";
+                String muchos = videos ? "videos" : "imágenes";
+                if (r.archivos.isEmpty()) {
+                    aviso("No encontré " + muchos + " en la carpeta" + nombre + "."
                             + (r.subcarpetas > 0 ? " Tiene " + r.subcarpetas
                             + (r.subcarpetas == 1 ? " subcarpeta" : " subcarpetas")
                             + ": elige una de ellas." : ""));
                     return;
                 }
-                int n = r.imagenes.size();
-                String t = "Encontré " + n + (n == 1 ? " imagen" : " imágenes") + " en la carpeta"
+                int n = r.archivos.size();
+                String t = "Encontré " + n + " " + (n == 1 ? uno : muchos) + " en la carpeta"
                         + nombre + ". Se agregan en orden de nombre, y después puedes cambiar su orden.";
                 if (r.recortado) {
-                    t += " La carpeta tiene " + r.total + ", pero se agregan solo las primeras "
-                            + Carpeta.MAX_IMAGENES + ".";
+                    t += " La carpeta tiene " + r.total + ", pero se agregan solo "
+                            + (videos ? "los primeros " + Carpeta.MAX_VIDEOS
+                            : "las primeras " + Carpeta.MAX_IMAGENES) + ".";
                 }
                 if (r.subcarpetas > 0) {
-                    t += " No se incluyen las imágenes de sus subcarpetas.";
+                    t += " No se incluye lo que está en sus subcarpetas.";
                 }
+                String si = n == 1 ? "Agregar " + (videos ? "el video" : "la imagen")
+                        : "Agregar " + (videos ? "los " : "las ") + n + " " + muchos;
                 new AlertDialog.Builder(this)
-                        .setTitle("Agregar las imágenes de la carpeta")
+                        .setTitle("Agregar " + (videos ? "los videos" : "las imágenes")
+                                + " de la carpeta")
                         .setMessage(t)
-                        .setPositiveButton("Agregar " + (n == 1 ? "la imagen" : "las " + n + " imágenes"),
-                                (d, w) -> alElegir.accept(r.imagenes))
+                        .setPositiveButton(si, (d, w) -> alElegir.accept(r.archivos))
                         .setNegativeButton("Cancelar", null)
                         .show();
             });
@@ -1436,6 +1443,8 @@ public class MainActivity extends Activity {
         boton("Cambiar el fondo de una foto de perfil", () -> entrar(this::fpInicio, this::fpManual));
         boton("Juntar a dos personas en una foto", () -> entrar(this::mjInicio, this::mjManual));
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
+        boton("Poner un audio antes o después de un video, sin mezclarlos", () ->
+                entrar(this::axInicio, this::axInicio));
         boton("Convertir un video en audio", () -> entrar(this::eaInicio, this::eaManual));
         boton("Taller de video: varios cambios seguidos a un video", () ->
                 entrar(this::twInicio, this::twInicio));
@@ -7090,7 +7099,9 @@ public class MainActivity extends Activity {
         "Desvanecer un audio: el sonido entra poco a poco al inicio y se apaga poco a poco al final.",
         "Lista de videos: muestra los videos del teléfono, todos o por carpetas.",
         "Quitar silencios: recorta las pausas largas de un audio, deja una pausa corta y escuchas "
-                + "antes de guardar una copia."
+                + "antes de guardar una copia.",
+        "Audio antes o después de un video: pone un audio al principio o al final, sin mezclarlo con "
+                + "el sonido del video."
     };
 
     /** Palabras que activan cada comando, sin acentos ni mayúsculas. El primero que coincide gana. */
@@ -7167,6 +7178,9 @@ public class MainActivity extends Activity {
 
     private void cvEjecutar(int i) {
         switch (i) {
+            case 47:
+                entrar(this::axInicio, this::axInicio);
+                break;
             case 43:
                 entrar(this::sqInicio, this::sqManual);
                 break;
@@ -8413,6 +8427,8 @@ public class MainActivity extends Activity {
         }
         boton(n == 0 ? "Elegir videos" : "Agregar más videos", () ->
                 elegirArchivo(PEDIDO_VIDEO, "video/*", true, uris -> uvAgregar(uris, refrescar)));
+        boton("Agregar todos los videos de una carpeta", () ->
+                elegirCarpeta(true, uris -> uvAgregar(uris, refrescar)));
         for (int i = 0; i < n; i++) {
             final int idx = i;
             Unir.Clip c = uvClips.get(i);
@@ -8641,6 +8657,132 @@ public class MainActivity extends Activity {
         uvBloqueVideos(this::uvManual);
         encabezado("Guardar");
         uvBloqueExportar(this::uvManual);
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // UN AUDIO ANTES O DESPUÉS DE UN VIDEO (versión 2.14, sugerencia de Ángel Castillo)
+    // =====================================================================
+
+    private static final String[] AX_LUGARES = {"Antes de que empiece el video",
+        "Después de que termine el video"};
+    private static final String[] AX_IMAGENES = {"Una imagen quieta del propio video",
+        "La pantalla en negro"};
+
+    private Uri axVideo;
+    private String axNombreVideo;
+    private Video.Info axInfo;
+    private String axNombreAudio;
+    private long axMarcos; // 0 si todavía no hay audio
+    private int axLugar = 0;
+    private int axImagen = 0;
+
+    private File axPcm() {
+        return cache("extremo_audio.pcm");
+    }
+
+    private void axUsarVideo(Uri u, String nombre, Video.Info info) {
+        axVideo = u;
+        axNombreVideo = nombre;
+        axInfo = info;
+    }
+
+    private void axInicio() {
+        nuevaPantalla("Audio antes o después de un video", this::mostrarMenu);
+        String t = "El audio suena solo, antes o después del video, sin mezclarse con su sonido. El "
+                + "video se alarga lo que dure el audio y mientras tanto se ve una imagen quieta. Se "
+                + "vuelve a comprimir, así que los videos largos tardan.";
+        texto(t);
+        guia(t);
+        texto(axVideo == null ? "Video: todavía no lo elegiste." : "Video: " + axNombreVideo + ".");
+        boton(axVideo == null ? "Elegir el video" : "Cambiar el video", () -> elegirVideo((u, i) -> {
+            axUsarVideo(u, nombreDe(u), i);
+            axInicio();
+        }, this::axInicio));
+        final boolean hayAudio = axMarcos > 0 && axPcm().exists();
+        texto(!hayAudio ? "Audio: todavía no lo elegiste."
+                : "Audio: " + axNombreAudio + ", dura " + duracion(axMarcos) + ".");
+        boton(hayAudio ? "Cambiar el audio" : "Elegir el audio", () ->
+                elegirArchivo(PEDIDO_AUDIO_NUEVO, "audio/*", false, uris -> {
+                    final Uri u = uris.get(0);
+                    final String nombre = nombreDe(u);
+                    axMarcos = 0;
+                    prepararAudio(u, nombre, axPcm(), marcos -> {
+                        axNombreAudio = nombre;
+                        axMarcos = marcos;
+                        axInicio();
+                    }, this::axInicio);
+                }));
+        if (axVideo == null || !hayAudio) {
+            boton("Volver al menú", this::mostrarMenu);
+            return;
+        }
+        ciclo("Dónde va el audio", AX_LUGARES, () -> axLugar, v -> axLugar = v);
+        ciclo("Qué se ve mientras suena", AX_IMAGENES, () -> axImagen, v -> axImagen = v);
+        final EditText nombre = campoNombre("Nombre del video",
+                sinExtension(axNombreVideo) + " con audio");
+        boton("Crear y guardar el video", () ->
+                axExportar(nombreArchivo(nombre.getText().toString(), "Video con audio") + ".mp4"));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void axExportar(final String nombre) {
+        final Uri video = axVideo;
+        final Video.Info info = axInfo;
+        final File nuevo = axPcm();
+        final boolean antes = axLugar == 0;
+        final boolean negro = axImagen == 1;
+        final long extraUs = Math.round(axMarcos * 1000000.0 / Audio.HZ);
+        final File imagen = cache("extremo_imagen.mp4");
+        final File delVideo = cache("extremo_video.pcm");
+        final File junto = cache("extremo_junto.pcm");
+        final File m4a = cache("extremo.m4a");
+        final File fin = cache("extremo_final.mp4");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Creando el video",
+                "Estoy alargando el video y poniendo el audio. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        FotoEnVideo.alargar(this, video, info, antes, negro, extraUs, imagen,
+                                escalar(p, 0, 70), c);
+                        if (info.audio) {
+                            delVideo.delete();
+                            Audio.decodificar(this, video, delVideo, escalar(p, 70, 80), c);
+                        }
+                        FotoEnVideo.juntarEnExtremo(info.audio ? delVideo : null,
+                                Math.round(info.seg * Audio.HZ), nuevo, antes, junto, c);
+                        Audio.pcmAM4a(junto, m4a, escalar(p, 80, 92), c);
+                        FotoEnVideo.ponerSonido(this, imagen, video, m4a, false, info.giro,
+                                info.seg + extraUs / 1e6, fin, c);
+                        resultado[0] = Audio.guardar(this, fin, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        imagen.delete();
+                        delVideo.delete();
+                        junto.delete();
+                        m4a.delete();
+                        fin.delete();
+                    }
+                },
+                () -> axResultado(resultado[0], nombre), this::axInicio);
+    }
+
+    private void axResultado(final Uri uri, String nombre) {
+        final String guardado = Audio.nombreGuardado(this, uri, nombre);
+        nuevaPantalla("Video guardado", this::mostrarMenu);
+        String t = "Tu video se guardó en la carpeta Películas, dentro de la carpeta " + Audio.CARPETA
+                + ", con el nombre " + guardado + ".";
+        texto(t);
+        guia("Listo. " + t);
+        boton("Ver el video", () -> abrirArchivo(uri, "video/mp4"));
+        boton("Compartir el video", () -> compartir(uri, "video/mp4"));
+        botonEliminar(uri, true);
+        botonesDelVideo(uri, guardado);
+        boton("Ponerle otro audio a este video", () -> conVideo(uri, info -> {
+            axUsarVideo(uri, guardado, info);
+            axMarcos = 0;
+            axInicio();
+        }));
         boton("Volver al menú", this::mostrarMenu);
     }
 
@@ -11267,6 +11409,11 @@ public class MainActivity extends Activity {
      */
     private int cvBuscar(String n) {
         boolean video = n.contains("video");
+        if (video && n.contains("audio") && !n.contains("imagen") && !n.contains("foto")
+                && (n.contains("al principio") || n.contains("al inicio") || n.contains("al final")
+                || n.contains("antes") || n.contains("despues") || n.contains("sin mezclar"))) {
+            return 47;
+        }
         if (!video && n.contains("ruido")) return 44;
         if (!video && (n.contains("convert") || n.contains("formato") || n.contains("mp3"))
                 && !n.contains("texto") && !n.contains("transcrib")) {
@@ -13816,7 +13963,8 @@ public class MainActivity extends Activity {
         "Convertirlo en audio",
         "Ponerle una imagen al final",
         "Reducirle el ruido de fondo",
-        "Revisarlo para Instagram y Facebook"
+        "Revisarlo para Instagram y Facebook",
+        "Ponerle un audio antes o después, sin mezclarlo"
     };
 
     /**
@@ -13839,6 +13987,10 @@ public class MainActivity extends Activity {
     private void hacerConVideo(int cual, Uri u, String nombre, Video.Info info) {
         final Runnable menu = this::mostrarMenu;
         switch (cual) {
+            case 16:
+                axUsarVideo(u, nombre, info);
+                axInicio();
+                break;
             case 0:
                 dxAbrir(u, nombre, info);
                 break;
@@ -17065,11 +17217,15 @@ public class MainActivity extends Activity {
     private int mjLado = 0;
     private int mjTamano = 2;
     private int mjBorroso = 0;
+    private int mjCercania = 1; // versión 2.14
+    private boolean mjCaras = true;
+    private boolean mjColor = true;
+    private boolean mjSombra = true;
     private String mjNombreSalida = "Foto de dos personas";
 
     private Montaje.Resultado mjComponer() throws Exception {
         return Montaje.componer(this, mjPrimera, mjSegunda, mjTamano, mjLado == 0, mjFondo,
-                mjBorroso);
+                mjBorroso, mjCaras, mjColor, mjSombra, mjCercania);
     }
 
     private void mjBloqueFoto(final boolean primera, final Runnable refrescar) {
@@ -17087,7 +17243,11 @@ public class MainActivity extends Activity {
 
     private void mjBloqueAjustes(final Runnable refrescar) {
         ciclo("Lado", Montaje.NOMBRES_LADO, () -> mjLado, v -> mjLado = v);
+        casilla("Igualar el tamaño de las caras", mjCaras, m -> mjCaras = m);
         ciclo("Tamaño", Montaje.NOMBRES_TAMANO, () -> mjTamano, v -> mjTamano = v);
+        ciclo("Cercanía", Montaje.NOMBRES_CERCANIA, () -> mjCercania, v -> mjCercania = v);
+        casilla("Igualar la luz y el color", mjColor, m -> mjColor = m);
+        casilla("Poner una sombra suave", mjSombra, m -> mjSombra = m);
         texto(mjFondo == null ? "Fondo: borroso, con los colores de una de tus fotos. Si quieres, "
                 + "elige una foto de fondo."
                 : "Foto de fondo: " + nombreDe(mjFondo) + ".");
@@ -17254,7 +17414,7 @@ public class MainActivity extends Activity {
 
     private void mjPasoAjustes() {
         nuevaPantalla("Paso 3: ajustes", this::mjPasoSegunda);
-        guia("Elige de qué lado va cada persona, su tamaño y el fondo. Si no cambias nada, queda bien.");
+        guia("Elige de qué lado va cada persona, su tamaño, la cercanía y el fondo. Si no cambias nada, queda bien.");
         mjBloqueAjustes(this::mjPasoAjustes);
         if (mjPrimera != null && mjSegunda != null) {
             boton("Siguiente: revisar y guardar", this::mjPasoGuardar);

@@ -10,8 +10,8 @@ android {
         applicationId 'com.cafetecnologico.estudio'
         minSdk 29
         targetSdk 34
-        versionCode 213
-        versionName '2.13.0'
+        versionCode 214
+        versionName '2.14.0'
 
         // Solo los procesadores de los teléfonos: así la aplicación pesa menos.
         ndk {

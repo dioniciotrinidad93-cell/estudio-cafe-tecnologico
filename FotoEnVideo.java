@@ -858,6 +858,21 @@ final class FotoEnVideo {
         default long extraFinalUs() {
             return 0;
         }
+
+        /** Versión 2.14: el cuadro fijo del final, cuando sale del último cuadro del video. */
+        default Cuadro cuadroFinal(Cuadro ultimo) {
+            return cuadroFinal();
+        }
+
+        /** Versión 2.14: cuánto dura un cuadro fijo antes de que empiece el video. */
+        default long extraInicialUs() {
+            return 0;
+        }
+
+        /** Versión 2.14: el cuadro fijo que se muestra antes del video. */
+        default Cuadro cuadroInicial(Cuadro primero) {
+            return primero;
+        }
     }
 
     /** Prepara el pintor cuando ya se sabe el tamaño en que se guardará el video. */
@@ -942,6 +957,107 @@ final class FotoEnVideo {
                 }
             };
         }, temporal, prog, can);
+    }
+
+    /**
+     * Versión 2.14 (sugerencia de Ángel Castillo): escribe en temporal el video alargado con extraUs
+     * microsegundos de imagen quieta, antes de que empiece o después de que termine. La imagen quieta
+     * es el primer o el último cuadro, o una pantalla negra. No escribe el sonido.
+     */
+    static void alargar(Context c, Uri video, Video.Info info, boolean antes, boolean negro,
+            long extraUs, File temporal, Audio.Progreso prog, Audio.Cancelado can) throws Exception {
+        recodificar(c, video, info, new long[0], (w, h) -> {
+            final Cuadro oscuro = new Cuadro(w, h);
+            Arrays.fill(oscuro.y, (byte) 16);
+            Arrays.fill(oscuro.u, (byte) 128);
+            Arrays.fill(oscuro.v, (byte) 128);
+            return new Pintor() {
+                @Override
+                public int tramo(long pts) {
+                    return -1;
+                }
+
+                @Override
+                public Cuadro pintar(int tramo, Cuadro base) {
+                    return base;
+                }
+
+                @Override
+                public long reloj(long pts) {
+                    return antes ? pts + extraUs : pts;
+                }
+
+                @Override
+                public long extraInicialUs() {
+                    return antes ? extraUs : 0;
+                }
+
+                @Override
+                public Cuadro cuadroInicial(Cuadro primero) {
+                    return negro ? oscuro : primero;
+                }
+
+                @Override
+                public Cuadro cuadroFinal(Cuadro ultimo) {
+                    if (antes) return null;
+                    return negro ? oscuro : ultimo;
+                }
+
+                @Override
+                public long extraFinalUs() {
+                    return antes ? 0 : extraUs;
+                }
+            };
+        }, temporal, prog, can);
+    }
+
+    /**
+     * Versión 2.14: escribe en salida el sonido del video y el audio nuevo uno detrás de otro, sin
+     * mezclarlos. El sonido del video se ajusta a marcosVideo; si el video no tiene sonido
+     * (delVideo es null) queda en silencio.
+     */
+    static void juntarEnExtremo(File delVideo, long marcosVideo, File nuevo, boolean antes,
+            File salida, Audio.Cancelado can) throws Exception {
+        try (OutputStream os = new BufferedOutputStream(new FileOutputStream(salida), 1 << 16)) {
+            long marcosNuevo = nuevo.length() / Audio.BYTES_MARCO;
+            if (antes) copiarMarcos(os, nuevo, marcosNuevo, can);
+            copiarMarcos(os, delVideo, marcosVideo, can);
+            if (!antes) copiarMarcos(os, nuevo, marcosNuevo, can);
+        }
+    }
+
+    /** Copia exactamente los marcos pedidos, con silencio si faltan y bordes sin chasquido. */
+    private static void copiarMarcos(OutputStream os, File pcm, long marcos, Audio.Cancelado can)
+            throws Exception {
+        final int bm = Audio.BYTES_MARCO;
+        final long borde = Audio.HZ / 200;
+        long hay = pcm == null ? 0 : Math.min(marcos, pcm.length() / bm);
+        byte[] buf = new byte[4096 * bm];
+        RandomAccessFile in = hay > 0 ? new RandomAccessFile(pcm, "r") : null;
+        try {
+            long hecho = 0;
+            while (hecho < marcos) {
+                if (can != null && can.si()) throw new Audio.Cancelacion();
+                int n = (int) Math.min(4096, marcos - hecho);
+                Arrays.fill(buf, (byte) 0);
+                if (hecho < hay) in.readFully(buf, 0, (int) Math.min(n, hay - hecho) * bm);
+                for (int j = 0; j < n; j++) {
+                    long pos = hecho + j;
+                    long cerca = Math.min(pos, marcos - 1 - pos);
+                    if (cerca >= borde) continue;
+                    for (int b = j * bm; b < (j + 1) * bm; b += 2) {
+                        short v = (short) ((buf[b] & 255) | (buf[b + 1] << 8));
+                        v = (short) (v * cerca / borde);
+                        buf[b] = (byte) v;
+                        buf[b + 1] = (byte) (v >> 8);
+                    }
+                }
+                os.write(buf, 0, n * bm);
+                hecho += n;
+            }
+        } finally {
+            if (in != null) in.close();
+        }
     }
 
     /** El pintor de la foto a un lado: el video se reduce y la foto ocupa el resto del cuadro. */
@@ -1287,6 +1403,15 @@ final class FotoEnVideo {
                         } finally {
                             im.close();
                         }
+                        // Versión 2.14: un cuadro quieto antes de que empiece el video.
+                        if (antes < 0 && pintor.extraInicialUs() > 0) {
+                            Cuadro quieto = pintor.cuadroInicial(actual);
+                            for (long t1 = 0; t1 < pintor.extraInicialUs(); t1 += 100000) {
+                                if (can != null && can.si()) throw new Audio.Cancelacion();
+                                s.poner(quieto, t1, can);
+                                conFoto++;
+                            }
+                        }
                         // En videos con pocos cuadros, cada cambio se pone justo en su momento.
                         for (long borde : bordes) {
                             if (antes >= 0 && antes < borde && borde < pts) {
@@ -1329,7 +1454,7 @@ final class FotoEnVideo {
                 }
             }
             // Versión 2.7: una imagen fija al final del video, a diez cuadros por segundo.
-            final Cuadro cuadroFinal = pintor.cuadroFinal();
+            final Cuadro cuadroFinal = pintor.cuadroFinal(anterior);
             final long extraFinal = pintor.extraFinalUs();
             if (cuadroFinal != null && extraFinal > 0) {
                 final long inicioFinal = Math.max(durUs, antes + 1000);
