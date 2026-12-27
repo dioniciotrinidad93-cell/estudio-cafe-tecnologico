@@ -1440,6 +1440,8 @@ public class MainActivity extends Activity {
         botonRecuperar();
         boton("Describir una imagen y hacerle preguntas", () -> entrar(this::dsInicio, this::dsManual));
         boton("Cámara con guía: foto, video o documento", this::cmAbrir);
+        boton("Encontrar un objeto con Gemini en vivo (experimental)", this::obAbrir);
+        boton("Poner un sticker o marca de agua en un video", this::maInicio);
         boton("Cambiar el fondo de una foto de perfil", () -> entrar(this::fpInicio, this::fpManual));
         boton("Juntar a dos personas en una foto", () -> entrar(this::mjInicio, this::mjManual));
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
@@ -4892,6 +4894,7 @@ public class MainActivity extends Activity {
     // =====================================================================
 
     private static final int PEDIDO_CAMARA = 2120;
+    private static final int PEDIDO_MARCA = 2150;
     private final Camara camara = new Camara();
     private TextureView cmVista; // no es null solo mientras la pantalla de la cámara está abierta
     private TextView cmEstado;
@@ -4907,9 +4910,15 @@ public class MainActivity extends Activity {
     private File cmPendiente; // video grabado que falta guardar
     private Button cmBotonGrabar;
     private int cmCuenta = 0;
+    // Versión 2.15: guía con vibraciones mientras se graba.
+    private boolean cmVibrar = true;
+    private String cmVibAntes = ""; // lo que se vio en la mirada anterior
+    private String cmVibDicho = Camara.BIEN; // lo último que se avisó vibrando
+    private long cmVibCuando = 0;
 
     /** Suelta la cámara y el micrófono del afinador al cambiar de pantalla o salir. */
     private void detenerAparatos() {
+        obDetener(null);
         afinador.detener();
         cmIntento++;
         cmPreparando = false;
@@ -5006,6 +5015,14 @@ public class MainActivity extends Activity {
                     cmFrontal = v == 0;
                     cmPantalla();
                 });
+        if (cmModo == Camara.VIDEO) {
+            ciclo("Vibraciones al grabar", new String[] {"encendidas", "apagadas"},
+                    () -> cmVibrar ? 0 : 1, v -> cmVibrar = v == 0);
+            texto("Con las vibraciones encendidas, mientras grabas te aviso sin hablar hacia dónde "
+                    + "mover el teléfono para que el rostro siga centrado. El zumbido puede oírse un "
+                    + "poco en el video.");
+            boton("Conocer y probar las vibraciones", this::cmProbarVibras);
+        }
         ciclo("Luz", new String[] {"apagada", "encendida"}, () -> cmLuz ? 1 : 0, v -> {
             if (camara.grabando()) {
                 aviso("Cambia la luz antes de grabar.");
@@ -5056,6 +5073,42 @@ public class MainActivity extends Activity {
             }
         });
         cmLatido(pantallaId);
+    }
+
+    private void cmVibrarPatron(long[] patron) {
+        try {
+            android.os.Vibrator v = (android.os.Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (v != null && v.hasVibrator()) {
+                v.vibrate(android.os.VibrationEffect.createWaveform(patron, -1));
+            }
+        } catch (Exception e) {
+            Registro.error("la vibración", e);
+        }
+    }
+
+    private void cmProbarVibras() {
+        nuevaPantalla("Vibraciones al grabar", this::cmPantalla);
+        String t = "Toca cada botón para sentir su vibración. Solo suenan mientras grabas y la guía "
+                + "del rostro está encendida.";
+        texto(t);
+        guia(t);
+        for (int i = 0; i < Camara.VIBRAS.length; i++) {
+            final long[] patron = Camara.VIBRAS[i];
+            boton(Camara.VIBRAS_NOMBRE[i], () -> cmVibrarPatron(patron));
+        }
+        boton("Volver a la cámara", this::cmPantalla);
+    }
+
+    /** Grabando: vibra cuando dos miradas seguidas coinciden, y repite cada seis segundos. */
+    private void cmIndicarVibrando(String m) {
+        boolean seguro = m.equals(cmVibAntes);
+        cmVibAntes = m;
+        if (!seguro) return;
+        long ahora = System.currentTimeMillis();
+        if (m.equals(cmVibDicho) && (Camara.BIEN.equals(m) || ahora - cmVibCuando < 6000)) return;
+        cmVibDicho = m;
+        cmVibCuando = ahora;
+        cmVibrarPatron(Camara.vibracion(m));
     }
 
     /** La luz de la cámara; en la frontal, que casi nunca tiene, se sube el brillo de la pantalla. */
@@ -5122,6 +5175,8 @@ public class MainActivity extends Activity {
             camara.grabar(cache("camara_video_" + System.currentTimeMillis() + ".mp4"), r * 90, () -> {
                 if (id == pantallaId) cmTerminarGrabacion();
             });
+            cmVibAntes = "";
+            cmVibDicho = Camara.BIEN;
             cmEstado.setText("Grabando.");
             cmEstado.setKeepScreenOn(true);
         } catch (Exception e) {
@@ -5231,8 +5286,8 @@ public class MainActivity extends Activity {
     private void cmLatido(final int id) {
         contenido.postDelayed(() -> {
             if (id != pantallaId || cmVista == null) return;
-            if (!cmGuiar || !camara.abierta() || camara.ocupada() || camara.grabando()
-                    || cmPreparando || !cmVista.isAvailable() || cmVista.getWidth() <= 0) {
+            if (!cmGuiar || !camara.abierta() || camara.ocupada()
+                    || (camara.grabando() && !cmVibrar) || cmPreparando || !cmVista.isAvailable() || cmVista.getWidth() <= 0) {
                 cmLatido(id);
                 return;
             }
@@ -5270,7 +5325,11 @@ public class MainActivity extends Activity {
                 final String consejo = m;
                 runOnUiThread(() -> {
                     if (id != pantallaId || cmVista == null || !cmGuiar) return;
-                    if (consejo != null && !camara.grabando() && !cmPreparando) cmIndicar(consejo);
+                    if (consejo != null && !cmPreparando) {
+                        if (!camara.grabando()) cmIndicar(consejo);
+                        // La poca luz no tiene vibración propia.
+                        else if (!consejo.startsWith("Hay poca luz")) cmIndicarVibrando(consejo);
+                    }
                     cmLatido(id);
                 });
             }).start();
@@ -5411,8 +5470,11 @@ public class MainActivity extends Activity {
             return;
         }
         if (pedido == PEDIDO_CAMARA) {
+            boolean paraBuscar = obPidiendo;
+            obPidiendo = false;
             if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                cmPantalla();
+                if (paraBuscar) obPantalla();
+                else cmPantalla();
             } else {
                 aviso("Sin el permiso de la cámara no puedo tomar fotos. Puedes dárselo a la "
                         + "aplicación en los ajustes del teléfono, en Permisos.");
@@ -12476,6 +12538,9 @@ public class MainActivity extends Activity {
         tlCambios.clear();
         tlUltimoCambio = "";
         tlAviso = "";
+        tlSubs.clear();
+        tlSubsPara = "";
+        tlSubsPagina = 0;
     }
 
     private long tlMarcos() {
@@ -12605,6 +12670,14 @@ public class MainActivity extends Activity {
         boton("Cambiar la velocidad, conservando el tono", this::tlVelocidad);
         boton("Cambiar el tono", this::tlTono);
         boton("Desvanecer el inicio y el final", this::tlDesvanecer);
+        if (tlVideo != null) {
+            boton(tlSubsSirven() ? "Subtítulos: hay " + tlSubs.size() + ", revisar o quitar"
+                    : "Poner subtítulos automáticos", this::tlSubtitulos);
+            if (!tlSubs.isEmpty() && !tlSubsSirven()) {
+                texto("Cambiaste la duración o la velocidad después de crear los subtítulos, así que "
+                        + "ya no coinciden y no se guardarán. Vuelve a crearlos al terminar los cambios.");
+            }
+        }
         encabezado("Escuchar y guardar");
         boton("Escuchar cómo va el audio", this::tlEscucharAvance);
         if (tlAnt != null) {
@@ -13010,8 +13083,12 @@ public class MainActivity extends Activity {
                 + (tlSegs.size() > 1
                 ? ". Como quitaste partes de en medio, la imagen se vuelve a comprimir para cortar en "
                 + "el momento exacto. Puede tardar varios minutos."
-                : ". La imagen no se vuelve a comprimir. Si recortaste, el inicio puede moverse un "
-                + "poco hasta el punto de corte del video."));
+                : (tlSubsSirven() ? "." : ". La imagen no se vuelve a comprimir.")
+                + " Si recortaste, el inicio puede moverse un poco hasta el punto de corte del video."));
+        if (tlSubsSirven()) {
+            texto("Se escribirán " + tlSubs.size() + " subtítulos sobre la imagen. Para eso se vuelve "
+                    + "a comprimir el video completo y guardar tarda más.");
+        }
         final EditText nombre = campoNombre("Nombre del video", tlNombreSalida);
         boton("Guardar el video", () -> {
             tlNombreSalida = nombre.getText().toString();
@@ -13038,9 +13115,17 @@ public class MainActivity extends Activity {
         final File m4a = cache("taller_video_audio.m4a");
         final Uri[] resultado = new Uri[1];
         final long[] inicioReal = {0};
+        final List<Automatico.Frase> subs = new ArrayList<>();
+        if (tlSubsSirven()) subs.addAll(tlSubs);
+        final Video.Imagen estilo = new Video.Imagen();
+        estilo.rotuloPos = tlSubsPos;
+        estilo.rotuloTam = tlSubsTam;
         trabajar("Guardando el video",
                 "Estoy aplicando los cambios y guardando el video. Mantén la aplicación abierta.",
                 (p, c) -> {
+                    // Con subtítulos, armar el video es la primera mitad del avance.
+                    final Audio.Progreso p1 = subs.isEmpty() ? p : escalar(p, 0, 50);
+                    final Audio.Progreso p2 = subs.isEmpty() ? p : escalar(p, 50, 99);
                     try {
                         tmp.delete();
                         tmpPcm.delete();
@@ -13056,11 +13141,12 @@ public class MainActivity extends Activity {
                                         new long[] {ultimo[0], Long.MAX_VALUE});
                             }
                             FotoEnVideo.conservarTramos(this, video, info, tramos, vel, imagen,
-                                    escalar(p, 0, 80), c);
-                            Audio.pcmAM4a(pcm, m4a, escalar(p, 80, 90), c);
+                                    escalar(p1, 0, 80), c);
+                            Audio.pcmAM4a(pcm, m4a, escalar(p1, 80, 90), c);
                             FotoEnVideo.ponerSonido(this, imagen, video, m4a, false, info.giro,
                                     marcos / (double) Audio.HZ, tmp, c);
-                            resultado[0] = Audio.guardar(this, tmp, nom, "video/mp4", true);
+                            resultado[0] = tlGuardarConSubtitulos(tmp, m4a, nom, subs, estilo, 0,
+                                    p2, c);
                             p.porcentaje(100);
                             return;
                         }
@@ -13086,11 +13172,12 @@ public class MainActivity extends Activity {
                             Audio.recortarPcm(pcm, tmpPcm, saltar, marcos, null, c);
                             fuente = tmpPcm;
                         }
-                        Audio.pcmAM4a(fuente, m4a, escalar(p, 0, 50), c);
+                        Audio.pcmAM4a(fuente, m4a, escalar(p1, 0, 50), c);
                         tmpPcm.delete();
                         VideoEdicion.copiar(this, video, m4a, false, giro, ini, finUs, vel, tmp,
-                                escalar(p, 50, 95), c);
-                        resultado[0] = Audio.guardar(this, tmp, nom, "video/mp4", true);
+                                escalar(p1, 50, 95), c);
+                        resultado[0] = tlGuardarConSubtitulos(tmp, m4a, nom, subs, estilo,
+                                saltar * 1000 / Audio.HZ, p2, c);
                         p.porcentaje(100);
                     } finally {
                         tmp.delete();
@@ -13165,6 +13252,513 @@ public class MainActivity extends Activity {
             tlInicio();
         });
         boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // ----- Subtítulos dentro del taller de video (versión 2.15, sugerencia de Camila) -----
+
+    private final ArrayList<Automatico.Frase> tlSubs = new ArrayList<>();
+    private String tlSubsPara = ""; // los tramos y la velocidad con que se crearon
+    private int tlSubsPos = 2;
+    private int tlSubsTam = 1;
+    private int tlSubsPagina = 0;
+
+    /** Cambia solo cuando cambia lo que dura cada parte: el volumen o el tono no afectan. */
+    private String tlTiempos() {
+        StringBuilder s = new StringBuilder(String.valueOf(tlVel));
+        for (long[] t : tlSegs) s.append(' ').append(t[0]).append('-').append(t[1]);
+        return s.toString();
+    }
+
+    private boolean tlSubsSirven() {
+        return !tlSubs.isEmpty() && tlSubsPara.equals(tlTiempos());
+    }
+
+    private void tlSubtitulos() {
+        nuevaPantalla("Taller: subtítulos", this::tlPantalla);
+        String g = "Gemini escucha el video como va en el taller y crea los subtítulos. Revísalos y "
+                + "guarda el video desde el taller.";
+        guia(g);
+        texto("Para hacerlos se envía a Google el sonido del video, con tu clave de Gemini. Gemini "
+                + "puede equivocarse: revísalos antes de guardar. Conviene crearlos después de "
+                + "recortar o cambiar la velocidad.");
+        claveBloque(this::tlSubtitulos);
+        ciclo("Idioma del video", Transcribir.IDIOMAS, () -> sbIdioma, v -> sbIdioma = v);
+        boton(tlSubsSirven() ? "Volver a crear los subtítulos" : "Crear los subtítulos",
+                () -> conClave(this::tlSubsCrear, this::tlSubtitulos));
+        if (tlSubsSirven()) {
+            ciclo("Lugar", new String[] {"arriba", "en el centro", "abajo"}, () -> tlSubsPos,
+                    v -> tlSubsPos = v);
+            ciclo("Tamaño", new String[] {"pequeño", "mediano", "grande"}, () -> tlSubsTam,
+                    v -> tlSubsTam = v);
+            final int n = tlSubs.size();
+            final int paginas = (n + SB_POR_PAGINA - 1) / SB_POR_PAGINA;
+            tlSubsPagina = Math.max(0, Math.min(paginas - 1, tlSubsPagina));
+            texto("Hay " + n + " subtítulos. Toca uno para corregirlo o quitarlo."
+                    + (paginas > 1 ? " Página " + (tlSubsPagina + 1) + " de " + paginas + "." : ""));
+            for (int i = tlSubsPagina * SB_POR_PAGINA;
+                    i < Math.min(n, (tlSubsPagina + 1) * SB_POR_PAGINA); i++) {
+                final int idx = i;
+                Automatico.Frase f = tlSubs.get(i);
+                boton((i + 1) + ". " + f.texto + " (" + sbTramo(f) + ")", () -> tlSubsEditar(idx));
+            }
+            if (tlSubsPagina > 0) {
+                boton("Ver los anteriores", () -> {
+                    tlSubsPagina--;
+                    tlSubtitulos();
+                });
+            }
+            if (tlSubsPagina < paginas - 1) {
+                boton("Ver los siguientes", () -> {
+                    tlSubsPagina++;
+                    tlSubtitulos();
+                });
+            }
+            boton("Quitar todos los subtítulos", () -> {
+                tlSubs.clear();
+                aviso("Quité los subtítulos.");
+                tlSubtitulos();
+            });
+        }
+        boton("Volver al taller", this::tlPantalla);
+    }
+
+    private void tlSubsEditar(final int idx) {
+        final EditText campo = new EditText(this);
+        campo.setText(tlSubs.get(idx).texto);
+        campo.setContentDescription("Texto del subtítulo");
+        new AlertDialog.Builder(this)
+                .setTitle("Subtítulo " + (idx + 1))
+                .setView(campo)
+                .setPositiveButton("Guardar", (d, c) -> {
+                    String t = campo.getText().toString().trim();
+                    if (!t.isEmpty()) {
+                        Automatico.Frase f = tlSubs.get(idx);
+                        tlSubs.set(idx, new Automatico.Frase(f.ini, f.fin, t));
+                    }
+                    tlSubtitulos();
+                })
+                .setNeutralButton("Quitar", (d, c) -> {
+                    tlSubs.remove(idx);
+                    tlSubtitulos();
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void tlSubsCrear() {
+        if (tlMarcos() / Audio.HZ > Automatico.MAX_SEG_SUBTITULOS) {
+            mostrarError("Este video dura más de 30 minutos. Para subtitularlo, recórtalo en partes.",
+                    this::tlSubtitulos);
+            return;
+        }
+        final File pcm = tlAct;
+        final File mono = cache("subtitulos_16k.pcm");
+        final String clave = claveGemini();
+        final int idioma = sbIdioma;
+        final String tiempos = tlTiempos();
+        final ArrayList<Automatico.Frase> nuevas = new ArrayList<>();
+        final TextView[] linea = new TextView[1];
+        final Consumer<String> alReintentar = avisoReintento(linea);
+        trabajar("Creando los subtítulos",
+                "Estoy enviando el sonido a Gemini. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        nuevas.addAll(Automatico.subtitular(pcm, mono, clave, idioma, p, c,
+                                alReintentar));
+                    } finally {
+                        mono.delete();
+                    }
+                },
+                () -> {
+                    tlSubs.clear();
+                    tlSubs.addAll(nuevas);
+                    tlSubsPara = tiempos;
+                    tlSubsPagina = 0;
+                    tlSubtitulos();
+                    aviso("Listo: " + nuevas.size() + " subtítulos.");
+                }, this::tlSubtitulos);
+        lineaDeAvisos(linea);
+    }
+
+    /**
+     * Guarda el video ya armado del taller; si hay subtítulos, antes los escribe sobre la imagen.
+     * saltoMs es lo que se quitó del principio para caer en un punto de corte.
+     */
+    private Uri tlGuardarConSubtitulos(File armado, File m4a, String nombre,
+            List<Automatico.Frase> subs, Video.Imagen estilo, long saltoMs, Audio.Progreso p,
+            Audio.Cancelado can) throws Exception {
+        if (subs.isEmpty()) return Audio.guardar(this, armado, nombre, "video/mp4", true);
+        Uri fuente = Uri.fromFile(armado);
+        Video.Info info = Video.info(this, fuente);
+        long total = (long) (info.seg * 1000);
+        List<FotoEnVideo.Letrero> letreros = new ArrayList<>();
+        for (Automatico.Frase f : subs) {
+            FotoEnVideo.Letrero l = new FotoEnVideo.Letrero();
+            l.iniMs = Math.max(0, f.ini - saltoMs);
+            l.finMs = Math.min(total, f.fin - saltoMs);
+            if (l.finMs - l.iniMs < 100) continue;
+            l.estilo = estilo;
+            l = l.copia();
+            l.estilo.rotulo = f.texto;
+            letreros.add(l);
+        }
+        if (letreros.isEmpty()) return Audio.guardar(this, armado, nombre, "video/mp4", true);
+        File imagen = cache("taller_sub_imagen.mp4");
+        File salida = cache("taller_sub_salida.mp4");
+        try {
+            FotoEnVideo.ponerTextos(this, fuente, info, letreros, imagen, p, can);
+            FotoEnVideo.ponerSonido(this, imagen, fuente, m4a, false, info.giro, info.seg, salida,
+                    can);
+            return Audio.guardar(this, salida, nombre, "video/mp4", true);
+        } finally {
+            imagen.delete();
+            salida.delete();
+        }
+    }
+
+    // =====================================================================
+    // STICKERS Y MARCA DE AGUA (versión 2.15, sugerencia de Ralbert, de Colombia)
+    // =====================================================================
+
+    private Uri maUri;
+    private String maNombre;
+    private Video.Info maInfo;
+    private File maPcm;
+    private long maIniMs = 0;
+    private long maFinMs = 0;
+    private Marca maMarca = new Marca();
+    private String maNombreSalida = "Video con sticker";
+
+    private void maInicio() {
+        maPantalla();
+    }
+
+    private void maCargar(final Uri u, final String nombre, final Video.Info info,
+            final Runnable alTerminar, final Runnable atras) {
+        final File pcm = cache("marca_video.pcm");
+        leerSonido(u, info, pcm, () -> {
+            maUri = u;
+            maNombre = nombre;
+            maInfo = info;
+            maPcm = info.audio ? pcm : null;
+            maIniMs = 0;
+            maFinMs = (long) (info.seg * 1000);
+            String base = sinExtension(nombre);
+            maNombreSalida = base.isEmpty() ? "Video con sticker" : base + " con sticker";
+            alTerminar.run();
+        }, atras);
+    }
+
+    private void maPantalla() {
+        nuevaPantalla("Sticker o marca de agua", this::mostrarMenu);
+        String g = "Elige el video, qué quieres ponerle, dónde va y guárdalo. Tu video original no "
+                + "se cambia.";
+        texto(g);
+        guia(g);
+        encabezado("Video");
+        texto(maUri == null ? "Todavía no elegiste el video." : textoVideo(maNombre, maInfo));
+        boton(maUri == null ? "Elegir el video" : "Cambiar el video", () ->
+                elegirVideo((u, i) -> maCargar(u, nombreDe(u), i, this::maPantalla, this::maPantalla),
+                        this::maPantalla));
+        if (maUri == null) {
+            boton("Volver al menú", this::mostrarMenu);
+            return;
+        }
+        final Marca m = maMarca;
+        encabezado("Qué poner");
+        ciclo("Vas a poner", Marca.TIPOS, () -> m.tipo, v -> {
+            m.tipo = v;
+            maPantalla();
+        });
+        if (m.tipo == 0) {
+            ciclo("Sticker", Marca.STICKERS, () -> m.sticker, v -> m.sticker = v);
+        } else if (m.tipo == 1) {
+            campoMultilinea("Texto de la marca de agua", m.texto, 40, s -> m.texto = s);
+        } else {
+            texto(m.imagen == null ? "Todavía no elegiste la imagen. Un PNG con fondo transparente "
+                    + "queda mejor." : "Imagen: " + m.imagenNombre + ".");
+            boton("Elegir la imagen", () -> elegirArchivo(PEDIDO_MARCA, "image/*", false, uris -> {
+                m.imagen = uris.get(0);
+                m.imagenNombre = nombreDe(uris.get(0));
+                maPantalla();
+            }));
+        }
+        ciclo("Lugar", Marca.POSICIONES, () -> m.posicion, v -> m.posicion = v);
+        ciclo("Tamaño", Marca.TAMANOS, () -> m.tamano, v -> m.tamano = v);
+        ciclo("Intensidad", Marca.OPACIDADES, () -> m.opacidad, v -> m.opacidad = v);
+        encabezado("Cuándo se ve");
+        texto("Se ve desde " + rvTiempo(maIniMs) + " hasta " + rvTiempo(maFinMs) + ". El video dura "
+                + rvTiempo((long) (maInfo.seg * 1000)) + ".");
+        if (maPcm != null) {
+            boton("Elegir el tramo escuchando", this::maMarcar);
+        }
+        boton("Que se vea en todo el video", () -> {
+            maIniMs = 0;
+            maFinMs = (long) (maInfo.seg * 1000);
+            maPantalla();
+        });
+        encabezado("Revisar y guardar");
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Decir cómo queda", () ->
+                estado.setText(m.falta() != null ? m.falta() : m.enPalabras()));
+        boton("Describir cómo queda con Gemini", () -> {
+            if (m.falta() != null) estado.setText(m.falta());
+            else conClave(this::maDescribir, this::maPantalla);
+        });
+        texto("Para guardar hay que volver a comprimir el video completo: un video largo puede "
+                + "llevar varios minutos.");
+        final EditText nombre = campoNombre("Nombre del video", maNombreSalida);
+        boton("Guardar el video", () -> {
+            maNombreSalida = nombre.getText().toString();
+            if (m.falta() != null) aviso(m.falta());
+            else maExportar();
+        });
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void maMarcar() {
+        final Marcas marcas = new Marcas(maPcm, maPcm.length() / Audio.BYTES_MARCO);
+        final long total = (long) (maInfo.seg * 1000);
+        nuevaPantalla("Elegir cuándo se ve", this::maPantalla);
+        String t = "Escucha el video. Marca dónde debe aparecer y dónde debe quitarse. Después toca "
+                + "Usar este tramo.";
+        texto(t);
+        guia(t);
+        bloqueMarcas(marcas);
+        boton("Usar este tramo", () -> {
+            detenerEscucha();
+            long ini = marcas.desde() * 1000 / Audio.HZ;
+            long fin = marcas.fin < 0 || marcas.fin >= marcas.total - Audio.HZ / 10 ? total
+                    : Math.min(total, marcas.fin * 1000 / Audio.HZ);
+            if (fin - ini < 100) {
+                aviso("El tramo es demasiado corto.");
+                return;
+            }
+            maIniMs = ini;
+            maFinMs = fin;
+            maPantalla();
+        });
+        boton("Cancelar", this::maPantalla);
+    }
+
+    private void maDescribir() {
+        final Uri video = maUri;
+        final Video.Info info = maInfo;
+        final Marca m = maMarca.copia();
+        final long ini = maIniMs;
+        final String clave = claveGemini();
+        final int idioma = prefs.getInt("desc_idioma", 0);
+        final File jpg = cache("marca_vista.jpg");
+        final String[] resultado = new String[1];
+        trabajar("Describiendo cómo queda",
+                "Estoy enviando la vista previa a Gemini. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        int[] tam = FotoEnVideo.tamanoVisto(info);
+                        Bitmap b = FotoEnVideo.vistaCapa(this, video, ini,
+                                m.capa(this, tam[0], tam[1]), tam[0], tam[1]);
+                        try (FileOutputStream os = new FileOutputStream(jpg)) {
+                            b.compress(Bitmap.CompressFormat.JPEG, 90, os);
+                        }
+                        b.recycle();
+                        resultado[0] = Gemini.describirYConversar(this, Uri.fromFile(jpg), clave,
+                                Gemini.orden(clave, true), 1, idioma, new JSONArray(), c);
+                        p.porcentaje(100);
+                    } finally {
+                        jpg.delete();
+                    }
+                },
+                () -> {
+                    nuevaPantalla("Así queda en el video", this::maPantalla);
+                    TextView t = texto(resultado[0]);
+                    boton("Volver", this::maPantalla);
+                    enfocarVista(t);
+                }, this::maPantalla);
+    }
+
+    private void maExportar() {
+        final Uri video = maUri;
+        final Video.Info info = maInfo;
+        final File pcm = maPcm;
+        final Marca m = maMarca.copia();
+        final long total = (long) (info.seg * 1000);
+        final long iniUs = maIniMs < 100 ? 0 : maIniMs * 1000;
+        final long finUs = maFinMs >= total - 100 ? Long.MAX_VALUE : maFinMs * 1000;
+        final String nombre = nombreArchivo(maNombreSalida, "Video con sticker") + ".mp4";
+        final File imagen = cache("ma_imagen.mp4");
+        final File m4a = cache("ma_audio.m4a");
+        final File salida = cache("ma_salida.mp4");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Poniendo la marca en el video",
+                "Estoy dibujando sobre la imagen. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        FotoEnVideo.ponerMarca(this, video, info, m, iniUs, finUs, imagen,
+                                escalar(p, 0, 85), c);
+                        boolean copia = info.audio && VideoEdicion.audioCopiable(this, video);
+                        File nuevo = null;
+                        if (pcm != null && !copia) {
+                            Audio.pcmAM4a(pcm, m4a, escalar(p, 85, 93), c);
+                            nuevo = m4a;
+                        }
+                        FotoEnVideo.ponerSonido(this, imagen, video, nuevo, copia, info.giro,
+                                info.seg, salida, c);
+                        resultado[0] = Audio.guardar(this, salida, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        imagen.delete();
+                        m4a.delete();
+                        salida.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre, "",
+                        "Cambiar el sticker o la marca de este video", this::maPantalla),
+                this::maPantalla);
+    }
+
+    // =====================================================================
+    // ENCONTRAR UN OBJETO CON GEMINI EN VIVO (versión 2.15, experimental)
+    // =====================================================================
+
+    private static final int OB_MAX_SEG = 120; // para no gastar de más la cuota
+    private Vivo obVivo;
+    private TextureView obVista;
+    private TextView obEstado;
+    private Button obBoton;
+    private String obBuscado = "";
+    private boolean obPidiendo = false;
+    private int obSesion = 0;
+
+    private void obAbrir() {
+        if (grGrabando() || grEmpezando) {
+            aviso("Estás grabando. Termina la grabación antes de usar la cámara.");
+            return;
+        }
+        conClave(() -> {
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                obPantalla();
+            } else {
+                obPidiendo = true;
+                requestPermissions(new String[] {Manifest.permission.CAMERA}, PEDIDO_CAMARA);
+            }
+        }, this::mostrarMenu);
+    }
+
+    private void obPantalla() {
+        nuevaPantalla("Encontrar un objeto", this::mostrarMenu);
+        String g = "Escribe qué buscas, toca Empezar y mueve el teléfono despacio. Gemini te irá "
+                + "diciendo en voz alta si lo ve.";
+        texto(g);
+        texto("Es una prueba experimental. Mientras buscas, las imágenes de la cámara se envían a "
+                + "Google; con la clave gratuita puede usarlas, así que no muestres documentos ni cosas "
+                + "privadas. Gasta tu cuota, puede equivocarse y no sirve para orientarte al caminar. "
+                + "Cada búsqueda dura como máximo dos minutos.");
+        guia(g);
+        final EditText campo = campoNombre("¿Qué buscas? Por ejemplo, las llaves", obBuscado);
+        obEstado = texto("Detenido.");
+        obBoton = boton("Empezar a buscar", () -> {
+            if (obVivo != null) {
+                obDetener("Búsqueda detenida.");
+                return;
+            }
+            obBuscado = campo.getText().toString().trim();
+            if (obBuscado.isEmpty()) {
+                aviso("Escribe primero qué buscas.");
+                return;
+            }
+            obEmpezar();
+        });
+        boton("Volver al menú", this::mostrarMenu);
+        obVista = new TextureView(this);
+        obVista.setContentDescription("Vista de la cámara");
+        int ancho = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(300));
+        contenido.addView(obVista, new LinearLayout.LayoutParams(ancho,
+                Math.round(ancho * Camara.proporcion(false, Camara.FOTO))));
+    }
+
+    private void obEmpezar() {
+        if (obVista == null || !obVista.isAvailable()) {
+            aviso("La cámara todavía no está lista.");
+            return;
+        }
+        try {
+            int r = getWindowManager().getDefaultDisplay().getRotation();
+            camara.abrir(obVista.getSurfaceTexture(), false, r * 90, Camara.FOTO);
+        } catch (Exception e) {
+            obDecir(textoError(e));
+            return;
+        }
+        final int sesion = ++obSesion;
+        obVivo = new Vivo(new Vivo.Oyente() {
+            @Override
+            public void lista(String modelo) {
+                runOnUiThread(() -> {
+                    if (sesion != obSesion) return;
+                    Registro.evento("Gemini en vivo conectado con " + modelo);
+                    obDecir("Conectado. Mueve el teléfono despacio.");
+                    contenido.postDelayed(() -> {
+                        if (sesion == obSesion) obDetener("Se cumplieron los dos minutos.");
+                    }, OB_MAX_SEG * 1000L);
+                    obMirar(sesion);
+                });
+            }
+
+            @Override
+            public void dijo(String texto) {
+                // Ya se oye con la voz de Gemini: solo se deja escrito, sin anunciarlo.
+                runOnUiThread(() -> {
+                    if (sesion == obSesion) obEstado.setText(texto);
+                });
+            }
+
+            @Override
+            public void fin(String motivo) {
+                runOnUiThread(() -> {
+                    if (sesion == obSesion) obDetener(motivo);
+                });
+            }
+        });
+        obBoton.setText("Detener la búsqueda");
+        obEstado.setKeepScreenOn(true);
+        obDecir("Conectando.");
+        obVivo.abrir(claveGemini(), obBuscado);
+    }
+
+    private void obMirar(final int sesion) {
+        if (sesion != obSesion || obVivo == null) return;
+        if (obVivo.libre() && obVista != null && obVista.isAvailable() && obVista.getWidth() > 0) {
+            final Bitmap cuadro = obVista.getBitmap(480,
+                    480 * obVista.getHeight() / obVista.getWidth() / 2 * 2);
+            java.io.ByteArrayOutputStream jpg = new java.io.ByteArrayOutputStream();
+            cuadro.compress(Bitmap.CompressFormat.JPEG, 70, jpg);
+            cuadro.recycle();
+            obVivo.mirar(jpg.toByteArray());
+        }
+        contenido.postDelayed(() -> obMirar(sesion), 700);
+    }
+
+    private void obDecir(String s) {
+        obEstado.setText(s);
+        android.view.accessibility.AccessibilityManager am = (android.view.accessibility.AccessibilityManager)
+                getSystemService(ACCESSIBILITY_SERVICE);
+        if (am != null && am.isTouchExplorationEnabled()) {
+            obEstado.announceForAccessibility(s);
+        } else {
+            habla(s, true);
+        }
+    }
+
+    /** Cierra la búsqueda si hay una; motivo es lo que se dice, o null para no decir nada. */
+    private void obDetener(String motivo) {
+        if (obVivo == null) return;
+        obSesion++;
+        obVivo.cerrar();
+        obVivo = null;
+        camara.cerrar();
+        obEstado.setKeepScreenOn(false);
+        obBoton.setText("Empezar a buscar");
+        if (motivo != null) obDecir(motivo);
     }
 
     // =====================================================================
@@ -13964,7 +14558,8 @@ public class MainActivity extends Activity {
         "Ponerle una imagen al final",
         "Reducirle el ruido de fondo",
         "Revisarlo para Instagram y Facebook",
-        "Ponerle un audio antes o después, sin mezclarlo"
+        "Ponerle un audio antes o después, sin mezclarlo",
+        "Ponerle un sticker o marca de agua"
     };
 
     /**
@@ -13987,6 +14582,9 @@ public class MainActivity extends Activity {
     private void hacerConVideo(int cual, Uri u, String nombre, Video.Info info) {
         final Runnable menu = this::mostrarMenu;
         switch (cual) {
+            case 17:
+                maCargar(u, nombre, info, this::maPantalla, menu);
+                break;
             case 16:
                 axUsarVideo(u, nombre, info);
                 axInicio();

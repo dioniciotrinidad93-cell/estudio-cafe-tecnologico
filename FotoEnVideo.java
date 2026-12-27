@@ -1198,6 +1198,46 @@ final class FotoEnVideo {
         }, temporal, prog, can);
     }
 
+    // ---------- Stickers y marca de agua (versión 2.15, sugerencia de Ralbert) ----------
+
+    /** Un cuadro del video con la capa encima; la capa se libera. */
+    static Bitmap vistaCapa(Context c, Uri video, long iniMs, Bitmap capa, int w, int h) {
+        Bitmap fondo = cuadroDelVideo(c, video, iniMs * 1000, w, h);
+        Bitmap dest = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(dest);
+        if (fondo != null) {
+            cv.drawBitmap(fondo, 0, 0, null);
+            fondo.recycle();
+        } else {
+            cv.drawColor(Color.DKGRAY);
+        }
+        cv.drawBitmap(capa, 0, 0, null);
+        capa.recycle();
+        return dest;
+    }
+
+    /** Escribe en temporal la imagen del video con la marca en su tramo. No escribe el sonido. */
+    static void ponerMarca(Context c, Uri video, Video.Info info, Marca marca, long iniUs,
+            long finUs, File temporal, Audio.Progreso prog, Audio.Cancelado can) throws Exception {
+        recodificar(c, video, info, new long[] {iniUs, finUs}, (w, h) -> {
+            final boolean acostado = acostado(info.giro);
+            final Superpuesta capa = new Superpuesta(
+                    marca.capa(c, acostado ? h : w, acostado ? w : h), info, w, h);
+            final Cuadro trabajo = new Cuadro(w, h);
+            return new Pintor() {
+                @Override
+                public int tramo(long pts) {
+                    return pts >= iniUs && pts < finUs ? 0 : -1;
+                }
+
+                @Override
+                public Cuadro pintar(int tramo, Cuadro base) {
+                    return capa.sobre(base, trabajo, w, h);
+                }
+            };
+        }, temporal, prog, can);
+    }
+
     // ---------- Transiciones al unir videos (versión 2.2) ----------
 
     /**

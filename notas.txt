@@ -1,1 +1,1 @@
-Versión 2.14: pon un audio antes o después de un video sin mezclarlos, une todos los videos de una carpeta y junta dos personas en una foto con un resultado más natural.
+Versión 2.15: guía con vibraciones al grabar, stickers y marca de agua en video, subtítulos en el taller de video y, como prueba experimental, encontrar objetos con Gemini en vivo.

@@ -10,6 +10,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Para la guía con vibraciones al grabar (versión 2.15). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <!-- Para la cámara con guía de selfie (versión 2.12). -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />

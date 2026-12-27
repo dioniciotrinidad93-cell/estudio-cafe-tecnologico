@@ -306,6 +306,43 @@ final class Camara {
 
     static final String BIEN = "Muy bien: el rostro está centrado y a buena distancia.";
 
+    /**
+     * Versión 2.15: la vibración que corresponde a cada consejo, en milisegundos de pausa y de
+     * zumbido alternados.
+     */
+    static long[] vibracion(String consejo) {
+        if (consejo.startsWith("Mueve el teléfono un poco a la izquierda")) return VIBRAS[0];
+        if (consejo.startsWith("Mueve el teléfono un poco a la derecha")) return VIBRAS[1];
+        if (consejo.startsWith("Sube")) return VIBRAS[2];
+        if (consejo.startsWith("Baja")) return VIBRAS[3];
+        if (consejo.startsWith("Muy cerca")) return VIBRAS[4];
+        if (consejo.startsWith("Muy lejos")) return VIBRAS[5];
+        if (consejo.startsWith("No veo")) return VIBRAS[6];
+        return VIBRAS[7];
+    }
+
+    static final long[][] VIBRAS = {
+        {0, 90},
+        {0, 90, 150, 90},
+        {0, 90, 150, 90, 150, 90},
+        {0, 500},
+        {0, 500, 200, 500},
+        {0, 90, 150, 500},
+        {0, 500, 200, 500, 200, 500},
+        {0, 500, 150, 90}
+    };
+
+    static final String[] VIBRAS_NOMBRE = {
+        "Mover a la izquierda: un toque corto",
+        "Mover a la derecha: dos toques cortos",
+        "Subir el teléfono: tres toques cortos",
+        "Bajar el teléfono: un toque largo",
+        "Alejar el teléfono: dos toques largos",
+        "Acercar el teléfono: uno corto y uno largo",
+        "No veo el rostro: tres toques largos",
+        "Ya estás bien: uno largo y uno corto"
+    };
+
     /** Qué hacer con el teléfono según dónde se ve el rostro. */
     static String consejo(Rostro r) {
         if (r == null) {
