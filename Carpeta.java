@@ -108,6 +108,43 @@ final class Carpeta {
         return r;
     }
 
+    /** Máximo de audios que se toman de una carpeta (versión 2.16). */
+    static final int MAX_AUDIOS = 100;
+
+    /** Los audios de la carpeta elegida, en orden de nombre. */
+    static Resultado leerAudios(Context c, Uri arbol) throws Exception {
+        Resultado r = new Resultado();
+        String raiz = DocumentsContract.getTreeDocumentId(arbol);
+        r.nombre = nombreDe(c, DocumentsContract.buildDocumentUriUsingTree(arbol, raiz));
+        List<Entrada> lista = new ArrayList<>();
+        String[] cols = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE};
+        try (Cursor q = c.getContentResolver().query(
+                DocumentsContract.buildChildDocumentsUriUsingTree(arbol, raiz), cols, null, null,
+                null)) {
+            if (q == null) throw new Exception("No pude leer esa carpeta.");
+            while (q.moveToNext()) {
+                String nombre = q.getString(1) == null ? "" : q.getString(1);
+                String mime = q.getString(2);
+                String n = nombre.toLowerCase(Locale.ROOT);
+                if ((mime != null && mime.startsWith("audio/")) || n.endsWith(".mp3")
+                        || n.endsWith(".m4a") || n.endsWith(".wav") || n.endsWith(".ogg")
+                        || n.endsWith(".opus") || n.endsWith(".aac") || n.endsWith(".flac")) {
+                    Entrada e = new Entrada();
+                    e.nombre = nombre;
+                    e.uri = DocumentsContract.buildDocumentUriUsingTree(arbol, q.getString(0));
+                    lista.add(e);
+                }
+            }
+        }
+        Collections.sort(lista, (a, b) -> natural(a.nombre, b.nombre));
+        r.total = lista.size();
+        r.recortado = lista.size() > MAX_AUDIOS;
+        for (int i = 0; i < Math.min(lista.size(), MAX_AUDIOS); i++) r.archivos.add(lista.get(i).uri);
+        return r;
+    }
+
     private static String nombreDe(Context c, Uri doc) {
         try (Cursor q = c.getContentResolver().query(doc,
                 new String[] {DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {

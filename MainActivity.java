@@ -400,6 +400,7 @@ public class MainActivity extends Activity {
         setContentView(scroll);
 
         limpiarCache();
+        new Thread(() -> Copias.limpiar(getApplicationContext())).start();
         // Si una grabación sigue en curso en segundo plano, su archivo no se toca.
         if (ServicioGrabacion.grabadora == null) grArchivo().delete();
         iniciarTts();
@@ -1494,6 +1495,7 @@ public class MainActivity extends Activity {
         boton("Cambiar la velocidad de un audio", () -> entrar(this::vvInicio, this::vvManual));
         boton("Subir el volumen de un audio (amplificador)", () ->
                 entrar(this::amInicio, this::amManual));
+        boton("Nivelar el volumen de una carpeta de audios", this::lvPantalla);
         boton("Cambiar el tono de un audio", () -> entrar(this::taInicio, this::taManual));
         boton("Transcribir un audio a texto", () -> entrar(this::trInicio, this::trManual));
         boton("Separar voz e instrumentos (experimental)", this::xpInicio);
@@ -2993,6 +2995,7 @@ public class MainActivity extends Activity {
                     int k = 0;
                     for (Video.Imagen im : nuevas) {
                         if (c.si()) throw new Audio.Cancelacion();
+                        im.uri = Copias.asegurar(this, im.uri);
                         Video.analizar(this, im);
                         k++;
                         p.porcentaje(k * 100 / nuevas.size());
@@ -3252,7 +3255,7 @@ public class MainActivity extends Activity {
         elegir[0] = boton(vdFondoFijo == null ? "Elegir la foto de fondo" : "Cambiar la foto de fondo",
                 () -> elegirOrigenImagenes(false, uris -> {
                     Uri u = uris.get(0);
-                    vdFondoFijo = u;
+                    vdFondoFijo = Copias.asegurar(this, u);
                     vdFondoFijoNombre = nombreDe(u);
                     estado.setText(vdFondoFijoTexto());
                     elegir[0].setText("Cambiar la foto de fondo");
@@ -4944,7 +4947,13 @@ public class MainActivity extends Activity {
     }
 
     private static final String[] CM_MODOS = {"tomar una foto", "grabar un video",
-        "fotografiar un documento"};
+        "fotografiar un documento", "fotografiar un objeto"};
+    private static final int CM_OBJETO = 3; // versión 2.16, sugerencia de Camila, de Argentina
+    private static final int CM_MAX_MIRADAS = 20; // para no gastar de más la cuota
+    private String cmObjeto = "";
+    private boolean cmObjGuiando = false;
+    private int cmObjMiradas = 0;
+    private int cmObjTanda = 0; // cambia al detener: las respuestas viejas se descartan
 
     private void cmPantalla() {
         nuevaPantalla("Cámara", () -> {
@@ -4959,8 +4968,15 @@ public class MainActivity extends Activity {
         cmCuenta = 0;
         cmPreparando = false;
         cmBotonGrabar = null;
+        cmObjGuiando = false;
+        cmObjTanda++;
         String t;
-        if (cmModo == Camara.VIDEO) {
+        if (cmModo == CM_OBJETO) {
+            t = "Escribe qué objeto quieres fotografiar, o deja el cuadro vacío para el que tengas "
+                    + "delante. Toca Empezar la guía y muévete despacio, esperando cada indicación. La "
+                    + "guía usa Gemini: las imágenes de la cámara se envían a Google y gastan tu "
+                    + "cuota; con la clave gratuita puede usarlas, así que no muestres cosas privadas.";
+        } else if (cmModo == Camara.VIDEO) {
             t = "Graba un video con sonido, de hasta " + Camara.MAX_MINUTOS + " minutos. Antes de "
                     + "grabar te ayudo a colocar el teléfono; mientras grabas la guía se queda "
                     + "callada para que no salga en el video. Para terminar sin que se oiga tu lector "
@@ -4981,6 +4997,23 @@ public class MainActivity extends Activity {
         if (cmModo == Camara.VIDEO) {
             cmBotonGrabar = boton("Empezar a grabar", this::cmGrabarOTerminar);
         } else {
+            if (cmModo == CM_OBJETO) {
+                final EditText que = campoNombre("Qué objeto, por ejemplo una taza", cmObjeto);
+                boton("Empezar la guía", () -> {
+                    cmObjeto = que.getText().toString().trim();
+                    if (claveGemini().isEmpty()) {
+                        mostrarClave(this::cmPantalla, this::cmPantalla);
+                    } else {
+                        cmObjEmpezar();
+                    }
+                });
+                boton("Detener la guía", () -> {
+                    cmObjGuiando = false;
+                    cmObjTanda++;
+                    cmEstado.setText("Guía detenida.");
+                    afDecirCamara("Guía detenida.");
+                });
+            }
             boton("Tomar la foto", this::cmTomar);
         }
         ciclo("Qué quieres hacer", CM_MODOS, () -> cmModo, v -> {
@@ -4989,16 +5022,18 @@ public class MainActivity extends Activity {
                 return;
             }
             cmModo = v;
-            cmFrontal = v != Camara.DOCUMENTO;
+            cmFrontal = v != Camara.DOCUMENTO && v != CM_OBJETO;
             cmPantalla();
         });
-        ciclo(cmModo == Camara.DOCUMENTO ? "Guía de la hoja" : "Guía del rostro",
-                new String[] {"encendida", "apagada"}, () -> cmGuiar ? 0 : 1,
-                v -> {
-                    cmGuiar = v == 0;
-                    cmUltimo = "";
-                    cmCuenta = 0;
-                });
+        if (cmModo != CM_OBJETO) {
+            ciclo(cmModo == Camara.DOCUMENTO ? "Guía de la hoja" : "Guía del rostro",
+                    new String[] {"encendida", "apagada"}, () -> cmGuiar ? 0 : 1,
+                    v -> {
+                        cmGuiar = v == 0;
+                        cmUltimo = "";
+                        cmCuenta = 0;
+                    });
+        }
         if (cmModo != Camara.VIDEO) {
             ciclo("Disparo", new String[] {"con el botón", "solo, cuando la guía diga que está bien"},
                     () -> cmSola ? 1 : 0, v -> {
@@ -5286,7 +5321,7 @@ public class MainActivity extends Activity {
     private void cmLatido(final int id) {
         contenido.postDelayed(() -> {
             if (id != pantallaId || cmVista == null) return;
-            if (!cmGuiar || !camara.abierta() || camara.ocupada()
+            if (cmModo == CM_OBJETO || !cmGuiar || !camara.abierta() || camara.ocupada()
                     || (camara.grabando() && !cmVibrar) || cmPreparando || !cmVista.isAvailable() || cmVista.getWidth() <= 0) {
                 cmLatido(id);
                 return;
@@ -5334,6 +5369,92 @@ public class MainActivity extends Activity {
                 });
             }).start();
         }, 1200);
+    }
+
+    private void cmObjEmpezar() {
+        if (!camara.abierta()) {
+            aviso("La cámara todavía no está lista.");
+            return;
+        }
+        cmObjGuiando = true;
+        cmObjMiradas = 0;
+        final int tanda = ++cmObjTanda;
+        cmEstado.setText("Mirando. Espera la primera indicación.");
+        afDecirCamara("Mirando. Espera la primera indicación.");
+        cmObjMirar(pantallaId, tanda);
+    }
+
+    /** Manda un cuadro de la vista previa a Gemini, dice la indicación y vuelve a mirar. */
+    private void cmObjMirar(final int id, final int tanda) {
+        if (id != pantallaId || tanda != cmObjTanda || !cmObjGuiando || cmVista == null) return;
+        if (!camara.abierta() || camara.ocupada() || !cmVista.isAvailable()
+                || cmVista.getWidth() <= 0) {
+            contenido.postDelayed(() -> cmObjMirar(id, tanda), 1500);
+            return;
+        }
+        if (cmObjMiradas >= CM_MAX_MIRADAS) {
+            cmObjGuiando = false;
+            String m = "Detuve la guía para no gastar tu cuota. Toca Empezar la guía si quieres seguir.";
+            cmEstado.setText(m);
+            afDecirCamara(m);
+            return;
+        }
+        cmObjMiradas++;
+        final Bitmap cuadro = cmVista.getBitmap(384,
+                384 * cmVista.getHeight() / cmVista.getWidth() / 2 * 2);
+        final String clave = claveGemini();
+        final String objeto = cmObjeto.isEmpty() ? "el objeto principal que se ve" : cmObjeto;
+        new Thread(() -> {
+            String r = null;
+            String error = null;
+            try {
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                cuadro.compress(Bitmap.CompressFormat.JPEG, 70, bo);
+                JSONArray partes = new JSONArray();
+                partes.put(Gemini.texto("Eres la guía de cámara de una persona ciega que quiere "
+                        + "fotografiar " + objeto + " con la cámara trasera, teléfono en vertical. "
+                        + "Mira la imagen y responde en español con una sola indicación de menos de "
+                        + "quince palabras, en texto plano: hacia dónde mover el teléfono (izquierda, "
+                        + "derecha, arriba, abajo), si acercarlo o alejarlo, si hay poca luz, o que no "
+                        + "se ve el objeto. Si el objeto ya está completo, centrado, nítido y de buen "
+                        + "tamaño, responde solamente: LISTO."));
+                partes.put(Gemini.datos("image/jpeg", bo.toByteArray()));
+                r = Gemini.generar(clave, Gemini.orden(clave, true), partes, 30,
+                        () -> tanda != cmObjTanda);
+            } catch (Throwable e) {
+                Registro.error("la guía de objetos", e);
+                error = textoError(e);
+            } finally {
+                cuadro.recycle();
+            }
+            final String dicho = r == null ? "" : r.trim();
+            final String falla = error;
+            runOnUiThread(() -> {
+                if (id != pantallaId || tanda != cmObjTanda || cmVista == null) return;
+                if (falla != null) {
+                    cmObjGuiando = false;
+                    cmEstado.setText(falla);
+                    afDecirCamara(falla);
+                    return;
+                }
+                if (dicho.toUpperCase(Locale.ROOT).startsWith("LISTO")) {
+                    cmObjGuiando = false;
+                    String m = "Bien encuadrado. No te muevas"
+                            + (cmSola ? "." : " y toca Tomar la foto.");
+                    cmEstado.setText(m);
+                    afDecirCamara(m);
+                    if (cmSola) {
+                        contenido.postDelayed(() -> {
+                            if (id == pantallaId && tanda == cmObjTanda) cmTomar();
+                        }, 2500);
+                    }
+                    return;
+                }
+                cmEstado.setText(dicho);
+                afDecirCamara(dicho);
+                contenido.postDelayed(() -> cmObjMirar(id, tanda), 4000);
+            });
+        }).start();
     }
 
     private void cmIndicar(String m) {
@@ -9708,6 +9829,7 @@ public class MainActivity extends Activity {
                 (p, c) -> {
                     for (int k = 0; k < nuevas.length; k++) {
                         if (c.si()) throw new Audio.Cancelacion();
+                        nuevas[k].uri = Copias.asegurar(this, nuevas[k].uri);
                         Video.analizar(this, nuevas[k]);
                         p.porcentaje((k + 1) * 100 / nuevas.length);
                     }
@@ -12003,7 +12125,8 @@ public class MainActivity extends Activity {
     private File rvPcm;
     private long rvIniMs = 0;
     private long rvFinMs = 0;
-    private int rvPunto = 0; // 0 punto de corte anterior, 1 siguiente
+    private int rvPunto = 0; // 0 punto de corte anterior, 1 siguiente, 2 corte exacto (2.16)
+    private boolean rvDuplicando = false; // duplicar no ofrece el corte exacto
     private int rvPaso = 1;
     private String rvNombreSalida = "Video recortado";
     private Marcas rvMarcas;
@@ -12082,6 +12205,10 @@ public class MainActivity extends Activity {
     private void rvConPunto(final TextView estado, final LongConsumer luego) {
         final Uri u = rvUri;
         final long ini = rvIniMs * 1000;
+        if (rvPunto == 2) {
+            luego.accept(ini);
+            return;
+        }
         final boolean siguiente = rvPunto == 1;
         final int id = pantallaId;
         estado.setText("Buscando el punto de corte.");
@@ -12112,9 +12239,13 @@ public class MainActivity extends Activity {
         long ms = us / 1000;
         long dif = ms - rvIniMs;
         if (Math.abs(dif) < 50) return "El corte empezará justo en " + rvTiempo(rvIniMs) + ".";
-        return "El corte empezará en " + rvTiempo(ms) + ", " + rvTiempo(Math.abs(dif))
+        if (Math.abs(dif) <= 500) {
+            return "El corte empezará en " + rvTiempo(ms) + ", prácticamente donde pediste.";
+        }
+        return "Atención: el corte empezará en " + rvTiempo(ms) + ", " + rvTiempo(Math.abs(dif))
                 + (dif < 0 ? " antes" : " después") + " de lo que pediste, porque ahí está el punto "
-                + "de corte del video.";
+                + "de corte del video."
+                + (rvDuplicando ? "" : " Si lo quieres justo donde lo marcaste, elige el corte exacto.");
     }
 
     private void rvBloqueTramo(final Runnable refrescar) {
@@ -12124,17 +12255,25 @@ public class MainActivity extends Activity {
     /** Igual; con paraDuplicar (versión 2.8) se quita lo que solo sirve para eliminar un tramo. */
     private void rvBloqueTramo(final Runnable refrescar, final boolean paraDuplicar) {
         rvCampoIni = null;
+        rvDuplicando = paraDuplicar;
+        if (paraDuplicar && rvPunto == 2) rvPunto = 0;
+        final String[] cortes = paraDuplicar ? new String[] {
+            "el punto de corte anterior: no se pierde nada, puede sobrar un poco al principio",
+            "el punto de corte siguiente: no sobra nada antes, puede faltar un poco al principio"}
+                : new String[] {
+            "el punto de corte anterior: no se pierde nada, puede sobrar un poco al principio",
+            "el punto de corte siguiente: no sobra nada antes, puede faltar un poco al principio",
+            "el momento exacto que marqué: vuelve a comprimir la imagen, así que tarda más"};
         if (!rvEscribir) {
             final Marcas m = rvMarcas;
             texto("Escuchas el sonido del video y marcas dónde empieza y dónde termina la selección.");
             bloqueMarcas(m);
             encabezado("Punto de corte");
-            texto("La imagen no se vuelve a comprimir, así que el corte de la imagen se mueve al "
-                    + "punto de corte del video más cercano, a veces unos segundos.");
-            ciclo("Si te quedas con la selección, empieza en", new String[] {
-                "el punto de corte anterior: no se pierde nada, puede sobrar un poco al principio",
-                "el punto de corte siguiente: no sobra nada antes, puede faltar un poco al principio"},
-                    () -> rvPunto, v -> rvPunto = v);
+            texto("Sin volver a comprimir la imagen es más rápido, pero el corte se mueve al punto "
+                    + "de corte del video más cercano, a veces unos segundos."
+                    + (paraDuplicar ? "" : " El corte exacto respeta lo que marcaste y tarda más."));
+            ciclo("Si te quedas con la selección, empieza en", cortes, () -> rvPunto,
+                    v -> rvPunto = v);
             final TextView estado = texto("");
             estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             boton("Comprobar dónde empezará el corte", () -> {
@@ -12163,7 +12302,8 @@ public class MainActivity extends Activity {
         }
         texto("Escribe el inicio y el final como minutos y segundos, con milisegundos si quieres, por "
                 + "ejemplo 1:05,250. El final se respeta casi exacto; el inicio se mueve al punto de "
-                + "corte del video más cercano, a veces unos segundos.");
+                + "corte del video más cercano, a veces unos segundos"
+                + (paraDuplicar ? "." : ", salvo que elijas el corte exacto."));
         final EditText ini = campoNombre("Inicio", rvTiempo(rvIniMs));
         final EditText fin = campoNombre("Final", rvTiempo(rvFinMs));
         final TextView estado = texto(rvResumen());
@@ -12185,10 +12325,7 @@ public class MainActivity extends Activity {
                 estado.setText(rvResumen());
             });
         }
-        ciclo("El corte empieza en", new String[] {
-            "el punto de corte anterior: no se pierde nada, puede sobrar un poco al principio",
-            "el punto de corte siguiente: no sobra nada antes, puede faltar un poco al principio"},
-                () -> rvPunto, v -> rvPunto = v);
+        ciclo("El corte empieza en", cortes, () -> rvPunto, v -> rvPunto = v);
         boton("Comprobar dónde empezará el corte", () -> {
             if (rvLeer(ini, fin, estado)) rvConPunto(estado, r -> estado.setText(rvTextoPunto(r)));
         });
@@ -12254,10 +12391,81 @@ public class MainActivity extends Activity {
                 }
                 rvQuitar = quitar;
                 rvNombreSalida = nombre.getText().toString();
-                if (quitar) rvExportarSinTramo(volverAqui);
+                if (rvPunto == 2) rvExportarExacto(quitar, volverAqui);
+                else if (quitar) rvExportarSinTramo(volverAqui);
                 else rvExportar(volverAqui);
             });
         }
+    }
+
+    /**
+     * Corte exacto (versión 2.16): se vuelve a escribir la imagen cuadro por cuadro, con la imagen y
+     * el sonido empezando juntos. Sirve para quedarse con la selección o para quitarla.
+     */
+    private void rvExportarExacto(final boolean quitar, final Runnable volverAqui) {
+        final Uri video = rvUri;
+        final Video.Info info = rvInfo;
+        final File pcm = rvPcm;
+        final long iniMs = rvIniMs;
+        final long finMs = rvFinMs;
+        final long totalMs = (long) (info.seg * 1000);
+        final boolean hayAntes = iniMs >= 100;
+        final boolean hayDespues = finMs < totalMs - 100;
+        final String nombre = nombreArchivo(rvNombreSalida, "Video recortado") + ".mp4";
+        final File imagen = cache("rv_imagen.mp4");
+        final File entero = cache("rv_entero.pcm");
+        final File tmpPcm = cache("rv_tramo.pcm");
+        final File m4a = cache("rv_audio.m4a");
+        final File salida = cache("rv_salida.mp4");
+        final Uri[] resultado = new Uri[1];
+        trabajar(quitar ? "Eliminando la selección" : "Recortando el video",
+                "Estoy haciendo el corte exacto. Vuelvo a comprimir la imagen, así que un video largo "
+                        + "puede tardar varios minutos. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    try {
+                        List<long[]> tramos = new ArrayList<>();
+                        if (!quitar) {
+                            tramos.add(new long[] {iniMs * 1000,
+                                    hayDespues ? finMs * 1000 : Long.MAX_VALUE});
+                        } else {
+                            if (hayAntes) tramos.add(new long[] {0, iniMs * 1000});
+                            if (hayDespues) tramos.add(new long[] {finMs * 1000, Long.MAX_VALUE});
+                        }
+                        FotoEnVideo.conservarTramos(this, video, info, tramos, 1.0, imagen,
+                                escalar(p, 0, 85), c);
+                        File listo = imagen;
+                        if (pcm != null) {
+                            long marcos = Math.max(1, Math.round(info.seg * Audio.HZ));
+                            long a = iniMs * Audio.HZ / 1000;
+                            long b = hayDespues ? finMs * Audio.HZ / 1000 : marcos;
+                            VideoEdicion.ajustarLargo(pcm, entero, marcos, c);
+                            if (!quitar) Audio.recortarPcm(entero, tmpPcm, a, b, null, c);
+                            else if (hayAntes && hayDespues) {
+                                Edicion.quitarTramo(entero, tmpPcm, a, b, null, c);
+                            } else if (hayAntes) Audio.recortarPcm(entero, tmpPcm, 0, a, null, c);
+                            else Audio.recortarPcm(entero, tmpPcm, b, marcos, null, c);
+                            Audio.pcmAM4a(tmpPcm, m4a, escalar(p, 85, 93), c);
+                            double queda = tmpPcm.length() / (double) Audio.BYTES_MARCO / Audio.HZ;
+                            FotoEnVideo.ponerSonido(this, imagen, video, m4a, false, info.giro, queda,
+                                    salida, c);
+                            listo = salida;
+                        }
+                        resultado[0] = Audio.guardar(this, listo, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        imagen.delete();
+                        entero.delete();
+                        tmpPcm.delete();
+                        m4a.delete();
+                        salida.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre,
+                        " El corte fue exacto: " + (quitar ? "quité" : "conservé") + " desde "
+                                + rvTiempo(iniMs) + " hasta " + rvTiempo(finMs) + ".",
+                        "Recortar otra vez el mismo video",
+                        () -> empezar(this::rvPasoTramo, this::rvManual)),
+                volverAqui);
     }
 
     /** Guarda el video sin la selección: lo de antes unido con lo de después. */
@@ -13506,6 +13714,10 @@ public class MainActivity extends Activity {
             if (m.falta() != null) estado.setText(m.falta());
             else conClave(this::maDescribir, this::maPantalla);
         });
+        boton("Qué estoy tapando, con Gemini", () -> {
+            if (m.falta() != null) estado.setText(m.falta());
+            else conClave(this::maTapando, this::maPantalla);
+        });
         texto("Para guardar hay que volver a comprimir el video completo: un video largo puede "
                 + "llevar varios minutos.");
         final EditText nombre = campoNombre("Nombre del video", maNombreSalida);
@@ -13573,6 +13785,57 @@ public class MainActivity extends Activity {
                     nuevaPantalla("Así queda en el video", this::maPantalla);
                     TextView t = texto(resultado[0]);
                     boton("Volver", this::maPantalla);
+                    enfocarVista(t);
+                }, this::maPantalla);
+    }
+
+    /** Avisa si la marca cubre un rostro o un texto y qué lugar queda libre (versión 2.16). */
+    private void maTapando() {
+        final Uri video = maUri;
+        final Video.Info info = maInfo;
+        final Marca m = maMarca.copia();
+        final long ini = maIniMs;
+        final long fin = maFinMs;
+        final String clave = claveGemini();
+        final String[] resultado = new String[1];
+        trabajar("Revisando qué tapa la marca",
+                "Estoy enviando a Gemini tres momentos del video con la marca puesta. Con la clave "
+                        + "gratuita, Google puede usar ese contenido. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    int[] tam = FotoEnVideo.tamanoVisto(info);
+                    double f = Math.min(1.0, 768.0 / Math.max(tam[0], tam[1]));
+                    int w = Math.max(2, (int) (tam[0] * f) & ~1);
+                    int h = Math.max(2, (int) (tam[1] * f) & ~1);
+                    StringBuilder lugares = new StringBuilder();
+                    for (String s : Marca.POSICIONES) lugares.append(s).append("; ");
+                    JSONArray partes = new JSONArray();
+                    partes.put(Gemini.texto("Estas son tres imágenes de un mismo video, al principio, "
+                            + "en medio y al final del tramo en que se ve una marca. " + m.enPalabras()
+                            + " Responde para una persona ciega, en español y en texto plano, sin "
+                            + "Markdown. Primero di claramente si la marca tapa un rostro, un texto u "
+                            + "otra cosa importante, y en cuál de los tres momentos. No adivines lo que "
+                            + "queda debajo si no se puede saber: di lo que se ve alrededor. Después "
+                            + "di qué lugares de esta lista quedan libres en los tres momentos y cuál "
+                            + "recomiendas: " + lugares + "No identifiques a nadie por su rostro."));
+                    long largo = Math.max(0, fin - ini - 100);
+                    for (int k = 0; k < 3; k++) {
+                        if (c.si()) throw new Audio.Cancelacion();
+                        Bitmap b = FotoEnVideo.vistaCapa(this, video, ini + largo * k / 2,
+                                m.capa(this, w, h), w, h);
+                        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                        b.compress(Bitmap.CompressFormat.JPEG, 85, bo);
+                        b.recycle();
+                        partes.put(Gemini.datos("image/jpeg", bo.toByteArray()));
+                        p.porcentaje((k + 1) * 20);
+                    }
+                    resultado[0] = Gemini.generar(clave, Gemini.orden(clave, true), partes, 120, c);
+                    p.porcentaje(100);
+                },
+                () -> {
+                    nuevaPantalla("Qué estoy tapando", this::maPantalla);
+                    TextView t = texto(resultado[0]);
+                    texto("Es la opinión de la inteligencia artificial y puede equivocarse.");
+                    boton("Volver para cambiar el lugar o guardar", this::maPantalla);
                     enfocarVista(t);
                 }, this::maPantalla);
     }
@@ -16535,6 +16798,148 @@ public class MainActivity extends Activity {
         boton("Probar otro volumen con el mismo audio", () ->
                 empezar(this::amPasoVolumen, this::amManual));
         boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // ----- Nivelar el volumen de una carpeta de audios (versión 2.16) -----
+
+    private static final double[] LV_DESTINOS = {-16, -20, -13};
+    private static final double[] LV_CAMBIOS = {-6, -3, 3, 6, 9, 12};
+    private final ArrayList<Uri> lvAudios = new ArrayList<>();
+    private String lvCarpeta = "";
+    private int lvModo = 0;
+    private int lvDestino = 0;
+    private int lvCambio = 3;
+    private int lvFormato = 0;
+
+    private void lvPantalla() {
+        nuevaPantalla("Nivelar una carpeta de audios", this::mostrarMenu);
+        String t = "Cambia el volumen de todos los audios de una carpeta de una sola vez. Se guardan "
+                + "copias nuevas en la carpeta Música: tus audios originales no se cambian.";
+        texto(t);
+        guia(t);
+        texto(lvAudios.isEmpty() ? "Todavía no elegiste la carpeta."
+                : "Carpeta " + lvCarpeta + ": " + lvAudios.size()
+                        + (lvAudios.size() == 1 ? " audio." : " audios."));
+        boton(lvAudios.isEmpty() ? "Elegir la carpeta" : "Cambiar la carpeta", this::lvElegir);
+        if (!lvAudios.isEmpty()) {
+            ciclo("Qué hacer", new String[] {"que todos suenen parejos",
+                "subir o bajar todos la misma cantidad"}, () -> lvModo, v -> {
+                    lvModo = v;
+                    lvPantalla();
+                });
+            if (lvModo == 0) {
+                ciclo("Volumen final", new String[] {"cómodo", "más suave", "más fuerte"},
+                        () -> lvDestino, v -> lvDestino = v);
+                texto("Se iguala el nivel promedio de cada audio. El limitador frena los golpes "
+                        + "fuertes, así que alguno puede quedar un poco distinto.");
+            } else {
+                ciclo("Cambio", new String[] {"bajar 6 decibelios", "bajar 3 decibelios",
+                    "subir 3 decibelios", "subir 6 decibelios", "subir 9 decibelios",
+                    "subir 12 decibelios"}, () -> lvCambio, v -> lvCambio = v);
+            }
+            ciclo("Formato", Mp3.FORMATOS, () -> lvFormato, v -> lvFormato = v);
+            boton("Guardar las copias", this::lvGuardar);
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void lvElegir() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        pedidoActual = PEDIDO_CARPETA;
+        alSeleccionar = arboles -> {
+            final Carpeta.Resultado[] r = new Carpeta.Resultado[1];
+            trabajar("Leyendo la carpeta", "Estoy buscando los audios de la carpeta.",
+                    (p, c) -> r[0] = Carpeta.leerAudios(this, arboles.get(0)),
+                    () -> {
+                        lvAudios.clear();
+                        lvAudios.addAll(r[0].archivos);
+                        lvCarpeta = r[0].nombre;
+                        lvPantalla();
+                        if (lvAudios.isEmpty()) aviso("No encontré audios en esa carpeta.");
+                        else if (r[0].recortado) {
+                            aviso("La carpeta tiene " + r[0].total + " audios; se toman los primeros "
+                                    + Carpeta.MAX_AUDIOS + ".");
+                        }
+                    }, this::lvPantalla);
+        };
+        try {
+            startActivityForResult(i, PEDIDO_CARPETA);
+        } catch (ActivityNotFoundException e) {
+            alSeleccionar = null;
+            aviso("No encontré un selector de carpetas en el teléfono.");
+        }
+    }
+
+    private void lvGuardar() {
+        final List<Uri> lista = new ArrayList<>(lvAudios);
+        final int modo = lvModo;
+        final double destino = LV_DESTINOS[lvDestino];
+        final double cambio = LV_CAMBIOS[lvCambio];
+        final int formato = lvFormato;
+        final StringBuilder informe = new StringBuilder();
+        final int[] hechos = {0};
+        trabajar("Nivelando el volumen",
+                "Estoy procesando los audios uno por uno. Con muchos audios puede tardar varios "
+                        + "minutos. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    final File pcm = cache("lv_entrada.pcm");
+                    final File salida = cache("lv_salida.pcm");
+                    final boolean mp3 = formato == 2;
+                    final File tmp = cache(formato == 0 ? "lv_salida.m4a" : "lv_salida.wav");
+                    final int n = lista.size();
+                    for (int i = 0; i < n; i++) {
+                        final int ini = i * 100 / n;
+                        final int fin = (i + 1) * 100 / n;
+                        String nombre = nombreDe(lista.get(i));
+                        try {
+                            pcm.delete();
+                            salida.delete();
+                            tmp.delete();
+                            Audio.decodificar(this, lista.get(i), pcm,
+                                    v -> p.porcentaje(ini + v * (fin - ini) / 300), c);
+                            Volumen.Medida m = Volumen.medir(pcm, null, c);
+                            if (!m.hayAudio || (modo == 0 && !m.hayNivel)) {
+                                informe.append(nombre).append(": está en silencio, no se copió.\n");
+                                continue;
+                            }
+                            double db = modo == 0 ? destino - m.nivelDb : cambio;
+                            db = Math.max(Volumen.DB_MIN, Math.min(Volumen.DB_MAX, db));
+                            Volumen.aArchivo(pcm, salida, Volumen.deDb(db), true, null, c);
+                            if (formato == 0) Audio.pcmAM4a(salida, tmp, null, c);
+                            else Audio.pcmAWav(salida, tmp, null, c);
+                            String copia = nombreArchivo(sinExtension(nombre) + " nivelado",
+                                    "Audio nivelado") + Mp3.extension(formato);
+                            guardarAudio(tmp, copia, Mp3.mime(formato), mp3, c);
+                            hechos[0]++;
+                            informe.append(nombre).append(Math.abs(db) < 0.5 ? ": casi sin cambio."
+                                    : (db > 0 ? ": subió " : ": bajó ")
+                                            + Volumen.num(Math.abs(db), 1) + " decibelios.")
+                                    .append("\n");
+                        } catch (Audio.Cancelacion e) {
+                            throw e;
+                        } catch (Exception e) {
+                            Registro.error("nivelar un audio", e);
+                            informe.append(nombre).append(": no se pudo. ").append(textoError(e))
+                                    .append("\n");
+                        } finally {
+                            pcm.delete();
+                            salida.delete();
+                            tmp.delete();
+                            p.porcentaje(fin);
+                        }
+                    }
+                },
+                () -> {
+                    nuevaPantalla("Carpeta nivelada", this::mostrarMenu);
+                    String t = "Guardé " + hechos[0] + " de " + lista.size() + " audios en la carpeta "
+                            + "Música, dentro de la carpeta " + Audio.CARPETA + ".";
+                    texto(t);
+                    guia("Listo. " + t);
+                    texto(informe.toString().trim());
+                    boton("Nivelar otra carpeta", this::lvPantalla);
+                    boton("Volver al menú", this::mostrarMenu);
+                }, this::lvPantalla);
     }
 
     private void amInicio() {

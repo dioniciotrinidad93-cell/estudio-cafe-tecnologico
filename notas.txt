@@ -1,1 +1,1 @@
-Versión 2.15: guía con vibraciones al grabar, stickers y marca de agua en video, subtítulos en el taller de video y, como prueba experimental, encontrar objetos con Gemini en vivo.
+Versión 2.16: corte exacto de video, nivelar el volumen de una carpeta de audios, saber qué tapa un sticker, foto de un objeto con guía y corrección de las fotos que no se recuperaban.
