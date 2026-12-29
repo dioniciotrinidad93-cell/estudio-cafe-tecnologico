@@ -236,7 +236,7 @@ public class MainActivity extends Activity {
     private boolean trHablantes = false;
     /** Marcar el tiempo de cada tramo de la transcripción (versión 1.9). */
     private boolean trTiempos = false;
-    private boolean trNuevo = false; // modelo nuevo de transcripción (2.11, experimental)
+    private boolean trNuevo = false; // modelo nuevo de transcripción (2.11)
     private String trNombreSalida = "Transcripción";
     private final StringBuilder trParcial = new StringBuilder();
     private String trFalla;
@@ -1443,6 +1443,7 @@ public class MainActivity extends Activity {
         boton("Cámara con guía: foto, video o documento", this::cmAbrir);
         boton("Encontrar un objeto con Gemini en vivo (experimental)", this::obAbrir);
         boton("Poner un sticker o marca de agua en un video", this::maInicio);
+        boton("Marca de agua en una o varias fotos", this::mfPantalla);
         boton("Cambiar el fondo de una foto de perfil", () -> entrar(this::fpInicio, this::fpManual));
         boton("Juntar a dos personas en una foto", () -> entrar(this::mjInicio, this::mjManual));
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
@@ -1498,7 +1499,7 @@ public class MainActivity extends Activity {
         boton("Nivelar el volumen de una carpeta de audios", this::lvPantalla);
         boton("Cambiar el tono de un audio", () -> entrar(this::taInicio, this::taManual));
         boton("Transcribir un audio a texto", () -> entrar(this::trInicio, this::trManual));
-        boton("Separar voz e instrumentos (experimental)", this::xpInicio);
+        boton("Separar voz e instrumentos", this::xpInicio);
         boton("Proyectos de video guardados", this::mostrarProyectos);
         boton("Comando de voz: abrir archivos y más", this::mostrarComandos);
         boton("Clave de Gemini", () -> mostrarClave(this::mostrarMenu, this::mostrarMenu));
@@ -1508,22 +1509,22 @@ public class MainActivity extends Activity {
         boton("Acerca de", this::mostrarAcerca);
     }
 
-    // ---------- Función experimental (2.11): separar voz e instrumentos ----------
+    // ---------- Separar voz e instrumentos (2.11; hasta 6 minutos desde la 2.17) ----------
 
     private static final int PEDIDO_SEPARAR = 29;
-    private static final int XP_MAX_SEG = 180;
+    private static final int XP_MAX_SEG = 360;
 
     private File xpCarpeta() {
         return new File(getFilesDir(), "modelos");
     }
 
     private void xpInicio() {
-        nuevaPantalla("Separar voz e instrumentos (experimental)", this::mostrarMenu);
-        String t = "Función experimental: por ahora está en prueba, hasta que la comunidad la pruebe. "
-                + "Separa una canción en voz, sin voz, batería, bajo y otros instrumentos, dentro del "
-                + "teléfono, sin internet. Puede tardar varios minutos, fallar o cerrar la aplicación "
-                + "en teléfonos con poca memoria. Prueba primero con una canción de 30 a 60 segundos; "
-                + "el máximo es de 3 minutos.";
+        nuevaPantalla("Separar voz e instrumentos", this::mostrarMenu);
+        String t = "Separa una canción en voz, sin voz, batería, bajo y otros instrumentos, dentro del "
+                + "teléfono, sin internet. El máximo es de 6 minutos. Tarda: una canción de 3 minutos "
+                + "puede llevar unos 5 minutos, y una de 6, unos 10 o más. Deja la aplicación "
+                + "abierta y, si puedes, el teléfono conectado a la corriente. En teléfonos con poca "
+                + "memoria puede fallar o cerrar la aplicación.";
         texto(t);
         guia(t);
         if (!Separar.hayModelo(xpCarpeta())) {
@@ -1552,8 +1553,16 @@ public class MainActivity extends Activity {
         prepararAudio(u, nombre, pcm, marcos -> {
             if (marcos > (long) XP_MAX_SEG * Audio.HZ) {
                 pcm.delete();
-                mostrarError("Por ahora la prueba admite hasta 3 minutos. Elige un audio más corto "
+                mostrarError("El máximo es de 6 minutos. Elige un audio más corto "
                         + "o recórtalo primero.", this::xpInicio);
+                return;
+            }
+            // Las pistas de trabajo ocupan varias veces el tamaño del audio.
+            if (getCacheDir().getUsableSpace() < pcm.length() * 7) {
+                long megas = pcm.length() * 7 / 1_000_000;
+                pcm.delete();
+                mostrarError("No hay espacio suficiente para separar esta canción. Libera al menos "
+                        + megas + " megas e inténtalo de nuevo.", this::xpInicio);
                 return;
             }
             xpSeparar(pcm, nombre);
@@ -2089,6 +2098,320 @@ public class MainActivity extends Activity {
             startActivity(Intent.createChooser(i, "Compartir"));
         } catch (ActivityNotFoundException e) {
             aviso("No encontré una aplicación para compartirlo.");
+        }
+    }
+
+    // =====================================================================
+    // MARCA DE AGUA EN FOTOS (versión 2.17, sugerencia de Karime)
+    // =====================================================================
+
+    private final List<Uri> mfFotos = new ArrayList<>();
+    private final List<String> mfNombres = new ArrayList<>();
+    private MarcaFoto mfMarca;
+    private int mfRevisar = 0; // la foto que se revisa con Gemini
+
+    private List<MarcaFoto> mfGuardadas() {
+        return MarcaFoto.leer(prefs.getString("mf_marcas", "[]"));
+    }
+
+    private void mfRecordar() {
+        prefs.edit().putString("mf_actual",
+                MarcaFoto.escribir(java.util.Collections.singletonList(mfMarca))).apply();
+    }
+
+    private void mfPantalla() {
+        if (mfMarca == null) {
+            List<MarcaFoto> ultima = MarcaFoto.leer(prefs.getString("mf_actual", "[]"));
+            mfMarca = ultima.isEmpty() ? new MarcaFoto() : ultima.get(0);
+        }
+        final MarcaFoto m = mfMarca;
+        final int n = mfFotos.size();
+        nuevaPantalla("Marca de agua en fotos", this::mostrarMenu);
+        String g = "Elige una o varias fotos, crea tu marca o usa una guardada, decide dónde va y "
+                + "guarda. Tus fotos originales no se cambian.";
+        texto(g);
+        guia(g);
+
+        encabezado("Fotos");
+        texto(n == 0 ? "Todavía no elegiste ninguna foto."
+                : n == 1 ? "Foto elegida: " + mfNombres.get(0) + "."
+                : n + " fotos elegidas. La marca irá igual en todas.");
+        boton(n == 0 ? "Elegir una foto o varias" : "Cambiar las fotos", () ->
+                elegirOrigenImagenes(uris -> {
+                    mfFotos.clear();
+                    mfNombres.clear();
+                    for (Uri u : uris) {
+                        mfFotos.add(u);
+                        mfNombres.add(nombreDe(u));
+                    }
+                    mfRevisar = 0;
+                    mfPantalla();
+                }));
+
+        encabezado("Tu marca de agua");
+        texto(m.vacia() ? "Todavía no tienes una marca. Crea la tuya."
+                : "Marca elegida: " + m.comoEs() + ".");
+        boton(m.vacia() ? "Crear mi marca de agua" : "Crear otra marca, a partir de esta",
+                () -> mfCrear(m.copia()));
+        if (!mfGuardadas().isEmpty()) {
+            boton("Usar una de mis marcas guardadas", this::mfElegirGuardada);
+            boton("Borrar una marca guardada", this::mfBorrarGuardada);
+        }
+        if (m.vacia() || n == 0) {
+            boton("Volver al menú", this::mostrarMenu);
+            return;
+        }
+
+        encabezado("Dónde va");
+        ciclo("Lugar", MarcaFoto.POSICIONES, () -> m.posicion, v -> {
+            m.posicion = v;
+            mfRecordar();
+        });
+        ciclo("Tamaño", MarcaFoto.TAMANOS, () -> m.tamano, v -> {
+            m.tamano = v;
+            mfRecordar();
+        });
+        ciclo("Intensidad", MarcaFoto.OPACIDADES, () -> m.opacidad, v -> {
+            m.opacidad = v;
+            mfRecordar();
+        });
+
+        encabezado("Revisar");
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Decir cómo queda", () -> estado.setText(m.enPalabras()));
+        if (n > 1) {
+            final String[] cuales = new String[n];
+            for (int i = 0; i < n; i++) cuales[i] = (i + 1) + " de " + n + ", " + mfNombres.get(i);
+            ciclo("Foto que revisa Gemini", cuales, () -> mfRevisar, v -> mfRevisar = v);
+        }
+        boton("Revisar con Gemini cómo queda", () -> conClave(this::mfRevisarGemini,
+                this::mfPantalla));
+
+        encabezado("Guardar");
+        final EditText nombre;
+        if (n == 1) {
+            String base = sinExtension(mfNombres.get(0));
+            nombre = campoNombre("Nombre de la foto",
+                    base.isEmpty() ? "Foto con marca" : base + " con marca");
+        } else {
+            nombre = null;
+            texto("Cada foto se guarda con su nombre y las palabras con marca.");
+        }
+        boton(n == 1 ? "Guardar la foto con la marca" : "Guardar las " + n + " fotos con la marca",
+                () -> mfGuardar(nombre == null ? null : nombre.getText().toString()));
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    /** Crear la marca: se trabaja sobre una copia, así Cancelar no cambia nada. */
+    private void mfCrear(final MarcaFoto b) {
+        nuevaPantalla("Crear mi marca de agua", this::mfPantalla);
+        String g = "Escribe tu nombre o el de tu proyecto, elige la letra, el color y, si quieres, "
+                + "un emoji. Después toca Guardar y usar esta marca.";
+        texto(g);
+        guia(g);
+        campoMultilinea("Nombre que se verá en la marca", b.texto, 40, s -> b.texto = s);
+        ciclo("Letra", MarcaFoto.LETRAS, () -> b.letra, v -> b.letra = v);
+        ciclo("Color", MarcaFoto.COLORES, () -> b.color, v -> b.color = v);
+        ciclo("Emoji", MarcaFoto.EMOJIS, () -> b.emoji, v -> b.emoji = v);
+        ciclo("Lugar del emoji", MarcaFoto.LADOS_EMOJI, () -> b.ladoEmoji, v -> b.ladoEmoji = v);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Decir cómo es mi marca", () -> estado.setText(
+                b.vacia() ? "Escribe primero el nombre." : b.comoEs() + "."));
+        boton("Guardar y usar esta marca", () -> {
+            if (b.vacia()) {
+                aviso("Escribe primero el nombre.");
+                return;
+            }
+            List<MarcaFoto> l = mfGuardadas();
+            for (int i = l.size() - 1; i >= 0; i--) {
+                if (l.get(i).igual(b)) l.remove(i);
+            }
+            if (l.size() >= MarcaFoto.MAXIMO) {
+                aviso("Ya tienes " + MarcaFoto.MAXIMO + " marcas. Borra una para guardar otra.");
+                return;
+            }
+            l.add(0, b);
+            prefs.edit().putString("mf_marcas", MarcaFoto.escribir(l)).apply();
+            mfMarca = b.copia();
+            mfRecordar();
+            aviso("Marca guardada.");
+            mfPantalla();
+        });
+        if (!mfGuardadas().isEmpty()) {
+            boton("Borrar una marca guardada", this::mfBorrarGuardada);
+        }
+        boton("Cancelar", this::mfPantalla);
+    }
+
+    private String[] mfDescripciones(List<MarcaFoto> l) {
+        String[] s = new String[l.size()];
+        for (int i = 0; i < s.length; i++) s[i] = l.get(i).comoEs();
+        return s;
+    }
+
+    private void mfElegirGuardada() {
+        final List<MarcaFoto> l = mfGuardadas();
+        new AlertDialog.Builder(this)
+                .setTitle("Mis marcas guardadas")
+                .setItems(mfDescripciones(l), (d, cual) -> {
+                    mfMarca = l.get(cual).copia();
+                    mfRecordar();
+                    mfPantalla();
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void mfBorrarGuardada() {
+        final List<MarcaFoto> l = mfGuardadas();
+        new AlertDialog.Builder(this)
+                .setTitle("¿Qué marca quieres borrar?")
+                .setItems(mfDescripciones(l), (d, cual) -> new AlertDialog.Builder(this)
+                        .setTitle("¿Borrar esta marca?")
+                        .setMessage(l.get(cual).comoEs())
+                        .setPositiveButton("Borrar", (d2, w) -> {
+                            MarcaFoto fuera = l.remove(cual);
+                            prefs.edit().putString("mf_marcas", MarcaFoto.escribir(l)).apply();
+                            if (mfMarca != null && mfMarca.igual(fuera)) {
+                                mfMarca = new MarcaFoto();
+                                mfRecordar();
+                            }
+                            aviso("Marca borrada.");
+                            mfPantalla();
+                        })
+                        .setNegativeButton("Cancelar", null)
+                        .show())
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    private void mfRevisarGemini() {
+        final Uri foto = mfFotos.get(Math.min(mfRevisar, mfFotos.size() - 1));
+        final MarcaFoto m = mfMarca.copia();
+        final String clave = claveGemini();
+        final String[] resultado = new String[1];
+        trabajar("Revisando cómo queda la marca",
+                "Estoy enviando a Gemini la foto con la marca puesta. Con la clave gratuita, Google "
+                        + "puede usar ese contenido. Mantén la aplicación abierta.",
+                (p, c) -> {
+                    Bitmap b = MarcaFoto.poner(this, foto, m);
+                    double f = Math.min(1.0, 1280.0 / Math.max(b.getWidth(), b.getHeight()));
+                    if (f < 1) {
+                        Bitmap r = Bitmap.createScaledBitmap(b,
+                                Math.max(1, (int) (b.getWidth() * f)),
+                                Math.max(1, (int) (b.getHeight() * f)), true);
+                        if (r != b) b.recycle();
+                        b = r;
+                    }
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    b.compress(Bitmap.CompressFormat.JPEG, 88, bo);
+                    b.recycle();
+                    p.porcentaje(30);
+                    StringBuilder lugares = new StringBuilder();
+                    for (String s : MarcaFoto.POSICIONES) lugares.append(s).append("; ");
+                    JSONArray partes = new JSONArray();
+                    partes.put(Gemini.texto("Esta foto tiene una marca de agua. " + m.enPalabras()
+                            + " Responde para una persona ciega, en español y en texto plano, sin "
+                            + "Markdown y con frases cortas. Di, en este orden: 1) si la marca se "
+                            + "lee con claridad sobre lo que hay detrás; 2) si tapa un rostro, un "
+                            + "texto u otra cosa importante; 3) si conviene cambiar el lugar, el "
+                            + "color o el tamaño, y cuál recomiendas. Los lugares posibles son: "
+                            + lugares + "los colores: "
+                            + android.text.TextUtils.join(", ", MarcaFoto.COLORES)
+                            + ". No identifiques a nadie por su rostro."));
+                    partes.put(Gemini.datos("image/jpeg", bo.toByteArray()));
+                    resultado[0] = Gemini.generar(clave, Gemini.orden(clave, true), partes, 90, c);
+                    p.porcentaje(100);
+                },
+                () -> {
+                    nuevaPantalla("Así queda tu marca", this::mfPantalla);
+                    TextView t = texto(resultado[0]);
+                    texto("Es la opinión de la inteligencia artificial y puede equivocarse.");
+                    boton("Volver para cambiar algo o guardar", this::mfPantalla);
+                    enfocarVista(t);
+                }, this::mfPantalla);
+    }
+
+    private void mfGuardar(String escrito) {
+        final List<Uri> fotos = new ArrayList<>(mfFotos);
+        final List<String> nombres = new ArrayList<>(mfNombres);
+        final MarcaFoto m = mfMarca.copia();
+        final String unico = escrito;
+        final ArrayList<Uri> hechas = new ArrayList<>();
+        final List<String> fallaron = new ArrayList<>();
+        trabajar("Poniendo la marca",
+                "Estoy preparando " + (fotos.size() == 1 ? "la foto" : "las fotos")
+                        + ". Mantén la aplicación abierta.",
+                (p, c) -> {
+                    for (int i = 0; i < fotos.size(); i++) {
+                        // Al cancelar, las fotos que ya se guardaron se quedan.
+                        if (c.si()) throw new Audio.Cancelacion();
+                        String base = sinExtension(nombres.get(i));
+                        String porDefecto = base.isEmpty() ? "Foto con marca" : base + " con marca";
+                        String nombre = nombreArchivo(unico != null ? unico : porDefecto,
+                                porDefecto) + ".jpg";
+                        try {
+                            Bitmap b = MarcaFoto.poner(this, fotos.get(i), m);
+                            try {
+                                hechas.add(FondoPerfil.guardar(this, b, nombre));
+                            } finally {
+                                b.recycle();
+                            }
+                        } catch (Throwable e) {
+                            Registro.error("poner la marca en una foto", e);
+                            if (fotos.size() == 1) throw new Exception(textoError(e));
+                            fallaron.add(nombres.get(i));
+                        }
+                        p.porcentaje((i + 1) * 100 / fotos.size());
+                    }
+                    if (hechas.isEmpty()) {
+                        throw new Exception("No pude guardar ninguna foto. Revisa el espacio del "
+                                + "teléfono y vuelve a elegirlas.");
+                    }
+                },
+                () -> mfResultado(hechas, fallaron), this::mfPantalla);
+    }
+
+    private void mfResultado(final ArrayList<Uri> hechas, final List<String> fallaron) {
+        nuevaPantalla(hechas.size() == 1 ? "Foto guardada" : "Fotos guardadas", this::mfPantalla);
+        String t = (hechas.size() == 1 ? "Listo. La foto con tu marca está"
+                : "Listo. Las " + hechas.size() + " fotos con tu marca están")
+                + " en Imágenes, carpeta " + Audio.CARPETA + ".";
+        if (!fallaron.isEmpty()) {
+            t += " No pude con estas: " + android.text.TextUtils.join(", ", fallaron) + ".";
+        }
+        TextView vista = texto(t);
+        if (hechas.size() == 1) {
+            boton("Ver la foto", () -> abrirArchivo(hechas.get(0), "image/jpeg"));
+            boton("Compartir la foto", () -> compartir(hechas.get(0), "image/jpeg"));
+        } else {
+            boton("Compartir las " + hechas.size() + " fotos", () -> compartirFotos(hechas));
+            boton("Ver la primera", () -> abrirArchivo(hechas.get(0), "image/jpeg"));
+        }
+        boton("Poner la marca en otras fotos", () -> {
+            mfFotos.clear();
+            mfNombres.clear();
+            mfPantalla();
+        });
+        boton("Volver al menú", this::mostrarMenu);
+        guia(t);
+        enfocarVista(vista);
+    }
+
+    private void compartirFotos(ArrayList<Uri> fotos) {
+        Intent i = new Intent(Intent.ACTION_SEND_MULTIPLE);
+        i.setType("image/jpeg");
+        i.putParcelableArrayListExtra(Intent.EXTRA_STREAM, fotos);
+        ClipData cd = ClipData.newRawUri("", fotos.get(0));
+        for (int k = 1; k < fotos.size(); k++) cd.addItem(new ClipData.Item(fotos.get(k)));
+        i.setClipData(cd);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(Intent.createChooser(i, "Compartir"));
+        } catch (ActivityNotFoundException e) {
+            aviso("No encontré una aplicación para compartirlas.");
         }
     }
 
@@ -6706,8 +7029,7 @@ public class MainActivity extends Activity {
                 trHablantes, m -> trHablantes = m);
         casilla("Marcar el tiempo de cada tramo, por ejemplo [01:25], para ubicar lo que se dice en "
                 + "el audio o el video", trTiempos, m -> trTiempos = m);
-        casilla("Usar el modelo nuevo de transcripción de Gemini. Es experimental: por ahora está en "
-                + "prueba hasta que la comunidad lo pruebe", trNuevo, m -> trNuevo = m);
+        casilla("Usar el modelo nuevo de transcripción de Gemini", trNuevo, m -> trNuevo = m);
     }
 
     private String trTextoAviso() {
@@ -6719,7 +7041,7 @@ public class MainActivity extends Activity {
                 + "puede usar lo que envías para mejorar sus productos, así que no transcribas audios "
                 + "privados o confidenciales. La transcripción puede tener errores: revísala. Si "
                 + "marcas a los hablantes, los números pueden cambiar de una parte a otra. Si usas el "
-                + "modelo nuevo de transcripción, que es experimental, puede tener su propio cupo en "
+                + "modelo nuevo de transcripción, puede tener su propio cupo en "
                 + "tu clave.";
     }
 

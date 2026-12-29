@@ -38,6 +38,11 @@ final class Marca {
     int tamano = 0;
     int opacidad = 0;
 
+    /** El emoji de un sticker, para usarlo también en la marca de agua de fotos (versión 2.17). */
+    static String emoji(int i) {
+        return EMOJIS[i];
+    }
+
     Marca copia() {
         Marca m = new Marca();
         m.tipo = tipo;

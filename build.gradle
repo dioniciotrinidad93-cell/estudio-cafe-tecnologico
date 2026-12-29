@@ -10,8 +10,8 @@ android {
         applicationId 'com.cafetecnologico.estudio'
         minSdk 29
         targetSdk 34
-        versionCode 216
-        versionName '2.16.0'
+        versionCode 217
+        versionName '2.17.0'
 
         // Solo los procesadores de los teléfonos: así la aplicación pesa menos.
         ndk {
@@ -75,6 +75,6 @@ dependencies {
         exclude group: 'com.android.support'
     }
 
-    // Separar voz e instrumentos dentro del teléfono (versión 2.11, experimental).
+    // Separar voz e instrumentos dentro del teléfono (versión 2.11).
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.28.0'
 }
