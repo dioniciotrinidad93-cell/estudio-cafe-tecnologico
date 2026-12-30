@@ -1216,23 +1216,42 @@ final class FotoEnVideo {
         return dest;
     }
 
-    /** Escribe en temporal la imagen del video con la marca en su tramo. No escribe el sonido. */
-    static void ponerMarca(Context c, Uri video, Video.Info info, Marca marca, long iniUs,
-            long finUs, File temporal, Audio.Progreso prog, Audio.Cancelado can) throws Exception {
-        recodificar(c, video, info, new long[] {iniUs, finUs}, (w, h) -> {
+    /**
+     * Escribe en temporal la imagen del video con la marca en sus tramos, cada uno en su lugar
+     * (versión 2.18). Los tramos van en orden y no se enciman. No escribe el sonido.
+     */
+    static void ponerMarca(Context c, Uri video, Video.Info info, Marca marca, long[] inis,
+            long[] fins, int[] lugares, File temporal, Audio.Progreso prog, Audio.Cancelado can)
+            throws Exception {
+        long[] bordes = new long[inis.length * 2];
+        for (int i = 0; i < inis.length; i++) {
+            bordes[2 * i] = inis[i];
+            bordes[2 * i + 1] = fins[i];
+        }
+        recodificar(c, video, info, bordes, (w, h) -> {
             final boolean acostado = acostado(info.giro);
-            final Superpuesta capa = new Superpuesta(
-                    marca.capa(c, acostado ? h : w, acostado ? w : h), info, w, h);
+            // Una capa por cada lugar distinto: la marca se dibuja una sola vez en cada uno.
+            final Superpuesta[] capas = new Superpuesta[Marca.POSICIONES.length];
+            for (int lugar : lugares) {
+                if (capas[lugar] != null) continue;
+                Marca m = marca.copia();
+                m.posicion = lugar;
+                capas[lugar] = new Superpuesta(
+                        m.capa(c, acostado ? h : w, acostado ? w : h), info, w, h);
+            }
             final Cuadro trabajo = new Cuadro(w, h);
             return new Pintor() {
                 @Override
                 public int tramo(long pts) {
-                    return pts >= iniUs && pts < finUs ? 0 : -1;
+                    for (int i = 0; i < inis.length; i++) {
+                        if (pts >= inis[i] && pts < fins[i]) return i;
+                    }
+                    return -1;
                 }
 
                 @Override
                 public Cuadro pintar(int tramo, Cuadro base) {
-                    return capa.sobre(base, trabajo, w, h);
+                    return capas[lugares[tramo]].sobre(base, trabajo, w, h);
                 }
             };
         }, temporal, prog, can);

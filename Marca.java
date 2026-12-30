@@ -43,6 +43,17 @@ final class Marca {
         return EMOJIS[i];
     }
 
+    /** En la marca dinámica: la primera vez en el lugar elegido y después recorre las esquinas. */
+    static int lugarDeAparicion(int elegido, int vez) {
+        int[] orden = new int[5];
+        int n = 0;
+        orden[n++] = elegido;
+        for (int esquina : new int[] {0, 8, 2, 6}) {
+            if (esquina != elegido) orden[n++] = esquina;
+        }
+        return orden[vez % n];
+    }
+
     Marca copia() {
         Marca m = new Marca();
         m.tipo = tipo;

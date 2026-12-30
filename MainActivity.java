@@ -342,6 +342,9 @@ public class MainActivity extends Activity {
     private int ultimoToquePantalla = -1;
     private boolean pantallaTransitoria = false; // la pantalla actual es una de avance
     private boolean entraTransitoria = false; // la próxima pantalla será una de avance
+    private boolean enPausa = false; // la aplicación no está a la vista (2.18)
+    private boolean callado = false; // un trabajo terminó estando en otra aplicación
+    private static final int PEDIDO_AVISOS = 2180;
     private String focoTitulo = null;
     private int focoIndice = -1;
     private int focoScroll = 0;
@@ -522,6 +525,7 @@ public class MainActivity extends Activity {
             grabadora = null;
         }
         ServicioGrabacion.soltar(this);
+        ServicioTrabajo.terminar();
         grArchivo().delete();
         finishAndRemoveTask();
     }
@@ -535,6 +539,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        enPausa = true;
         detenerAparatos();
         detenerVista();
         if (tts != null) tts.stop();
@@ -547,6 +552,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        enPausa = false;
+        ServicioTrabajo.quitarFin(this);
         // Al volver se pone al día lo que pasó en segundo plano (pausa, tiempo, fin de la grabación).
         if (grRefrescarUi != null && grGrabando()) grRefrescarUi.run();
         // La cámara se soltó al salir: si esa pantalla sigue abierta, se vuelve a encender.
@@ -569,6 +576,8 @@ public class MainActivity extends Activity {
                 grabadora = null;
             }
             ServicioGrabacion.soltar(this);
+            if (bloqueo != null) cancelar = true;
+            ServicioTrabajo.terminar();
         }
         detenerVista();
         if (tts != null) {
@@ -909,7 +918,7 @@ public class MainActivity extends Activity {
 
     /** Habla con la voz del asistente. Con forzar se oye aunque la voz esté desactivada. */
     private void habla(String frase, boolean forzar) {
-        if (!forzar && !(asistente() && vozAsistente())) return;
+        if (!forzar && (callado || !(asistente() && vozAsistente()))) return;
         if (ttsListo && tts != null) {
             tts.speak(frase, TextToSpeech.QUEUE_FLUSH, null, "asistente");
         } else if (forzar) {
@@ -946,6 +955,8 @@ public class MainActivity extends Activity {
         opciones.add(esVideo ? "Lista de videos del teléfono: todos o por carpetas"
                 : "Lista de audios del teléfono: todos o por carpetas");
         acciones.add(1);
+        opciones.add("Por fecha: hoy, ayer o el día que quieras");
+        acciones.add(3);
         opciones.add("Archivos: las carpetas del teléfono");
         acciones.add(2);
         if (opciones.size() == 1) {
@@ -962,6 +973,8 @@ public class MainActivity extends Activity {
                         elegirReciente(recientes, esVideo, varios, alElegir, alternativa);
                     } else if (accion == 1) {
                         abrirListaAudios(esVideo, varios, alElegir, alternativa);
+                    } else if (accion == 3) {
+                        abrirListaAudios(esVideo, varios, alElegir, alternativa, true);
                     } else {
                         alternativa.run();
                     }
@@ -1051,15 +1064,18 @@ public class MainActivity extends Activity {
             "Archivos: las carpetas del teléfono",
             "Una carpeta entera: se agregan todas sus imágenes, en orden de nombre. En Android 11 o "
                     + "más no deja elegir la carpeta Descargas completa, pero sí una carpeta dentro "
-                    + "de ella"} : new String[] {
+                    + "de ella",
+            "Por fecha: hoy, ayer o el día que quieras"} : new String[] {
             "Fotos: la galería del teléfono",
-            "Archivos: las carpetas del teléfono"};
+            "Archivos: las carpetas del teléfono",
+            "Por fecha: hoy, ayer o el día que quieras"};
         new AlertDialog.Builder(this)
                 .setTitle("¿De dónde quieres elegir las imágenes?")
                 .setItems(opciones, (d, cual) -> {
                     if (cual == 0) elegirFotos(varias, alElegir);
                     else if (cual == 1) elegirArchivo(PEDIDO_IMAGENES, "image/*", varias, alElegir);
-                    else elegirCarpeta(false, alElegir);
+                    else if (varias && cual == 2) elegirCarpeta(false, alElegir);
+                    else fotosPorFecha(varias, alElegir);
                 })
                 .setNegativeButton("Cancelar", null)
                 .show();
@@ -1289,6 +1305,8 @@ public class MainActivity extends Activity {
             // se sigue sin el bloqueo
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Versión 2.18: el trabajo sigue aunque se usen otras aplicaciones.
+        ServicioTrabajo.iniciar(this, titulo);
 
         final int id = pantallaId;
         final int[] ultimo = {-100};
@@ -1300,6 +1318,7 @@ public class MainActivity extends Activity {
                     if (pct / 10 != ultimo[0] / 10 || pct >= 100) {
                         ultimo[0] = pct;
                         runOnUiThread(() -> {
+                            if (bloqueo != null) ServicioTrabajo.avance(pct);
                             if (id == pantallaId && !cancelar) {
                                 estado.setText("Avance: " + pct + " por ciento.");
                             }
@@ -1316,6 +1335,15 @@ public class MainActivity extends Activity {
             final String falla = error;
             runOnUiThread(() -> {
                 soltarBloqueo();
+                ServicioTrabajo.terminar();
+                if (isFinishing() || isDestroyed()) return;
+                // Si la persona está en otra aplicación, se avisa con una notificación y la voz del
+                // asistente no habla encima de lo que esté haciendo.
+                callado = enPausa;
+                if (enPausa && !fueCancelado) {
+                    ServicioTrabajo.avisarFin(this, (falla == null ? "Terminó: " : "No se pudo completar: ")
+                            + titulo + ". Toca para volver.");
+                }
                 if (fueCancelado) {
                     atras.run();
                 } else if (falla != null) {
@@ -1323,6 +1351,7 @@ public class MainActivity extends Activity {
                 } else {
                     ok.run();
                 }
+                callado = false;
             });
         }).start();
     }
@@ -1444,6 +1473,7 @@ public class MainActivity extends Activity {
         boton("Encontrar un objeto con Gemini en vivo (experimental)", this::obAbrir);
         boton("Poner un sticker o marca de agua en un video", this::maInicio);
         boton("Marca de agua en una o varias fotos", this::mfPantalla);
+        boton("Marca de agua sonora en un video", this::msPantalla);
         boton("Cambiar el fondo de una foto de perfil", () -> entrar(this::fpInicio, this::fpManual));
         boton("Juntar a dos personas en una foto", () -> entrar(this::mjInicio, this::mjManual));
         boton("Agregar un audio a un video del teléfono", () -> entrar(this::avInicio, this::avManual));
@@ -1522,8 +1552,9 @@ public class MainActivity extends Activity {
         nuevaPantalla("Separar voz e instrumentos", this::mostrarMenu);
         String t = "Separa una canción en voz, sin voz, batería, bajo y otros instrumentos, dentro del "
                 + "teléfono, sin internet. El máximo es de 6 minutos. Tarda: una canción de 3 minutos "
-                + "puede llevar unos 5 minutos, y una de 6, unos 10 o más. Deja la aplicación "
-                + "abierta y, si puedes, el teléfono conectado a la corriente. En teléfonos con poca "
+                + "puede llevar unos 5 minutos, y una de 6, unos 10 o más. Mientras tanto "
+                + "puedes usar otras aplicaciones, pero no cierres Estudio. Si puedes, deja el "
+                + "teléfono conectado a la corriente. En teléfonos con poca "
                 + "memoria puede fallar o cerrar la aplicación.";
         texto(t);
         guia(t);
@@ -1569,13 +1600,26 @@ public class MainActivity extends Activity {
         }, this::xpInicio);
     }
 
+    /** Pide una sola vez el permiso para mostrar el avance como notificación (Android 13 o más). */
+    private void pedirAvisos() {
+        if (Build.VERSION.SDK_INT < 33 || prefs.getBoolean("avisos_pedidos", false)
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        prefs.edit().putBoolean("avisos_pedidos", true).apply();
+        requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, PEDIDO_AVISOS);
+    }
+
     private void xpSeparar(final File pcm, String nombre) {
+        pedirAvisos();
         int punto = nombre.lastIndexOf('.');
         final String base = punto > 0 ? nombre.substring(0, punto) : nombre;
         final Uri[] guardados = new Uri[Separar.PISTAS.length];
         final long[] segundos = new long[1];
         trabajar("Separando las pistas",
-                "No cierres la aplicación. El avance sube a saltos y el primero puede tardar.",
+                "Puedes usar otras aplicaciones; no cierres Estudio. El avance sube a saltos y "
+                        + "el primero puede tardar.",
                 (p, c) -> {
                     File[] partes = new File[Separar.PISTAS.length];
                     for (int i = 0; i < partes.length; i++) partes[i] = cache("separada_" + i + ".pcm");
@@ -2559,14 +2603,26 @@ public class MainActivity extends Activity {
                 m -> mzRepetir = m);
         casilla("Desvanecer la música al empezar y al terminar", mzDesvanecer,
                 m -> mzDesvanecer = m);
-        ajustador("Música sola al inicio", () -> mzIntro, " segundos",
-                "Menos segundos de música al inicio", "Más segundos de música al inicio",
-                () -> mzIntro = Math.max(0, mzIntro - 1),
-                () -> mzIntro = Math.min(30, mzIntro + 1), null);
-        ajustador("Música sola al final", () -> mzOutro, " segundos",
-                "Menos segundos de música al final", "Más segundos de música al final",
-                () -> mzOutro = Math.max(0, mzOutro - 1),
-                () -> mzOutro = Math.min(30, mzOutro + 1), null);
+        mzSolo("Música sola al inicio", () -> mzIntro, v -> mzIntro = v);
+        mzSolo("Música sola al final", () -> mzOutro, v -> mzOutro = v);
+    }
+
+    private static final int MZ_MAX_SOLO = 120;
+
+    /** Cuántos segundos suena la música sola; desde la 2.18 hasta 2 minutos (Alex, de Guatemala). */
+    private void mzSolo(final String nombre, final IntSupplier valor, final IntConsumer poner) {
+        final TextView t = texto(nombre + ": " + valor.getAsInt() + " segundos.");
+        t.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        final String donde = nombre.endsWith("inicio") ? " al inicio" : " al final";
+        final int[] pasos = {-10, -1, 1, 10};
+        for (final int paso : pasos) {
+            int n = Math.abs(paso);
+            boton(n + (n == 1 ? " segundo " : " segundos ") + (paso < 0 ? "menos" : "más") + donde,
+                    () -> {
+                        poner.accept(Math.max(0, Math.min(MZ_MAX_SOLO, valor.getAsInt() + paso)));
+                        t.setText(nombre + ": " + valor.getAsInt() + " segundos.");
+                    });
+        }
     }
 
     /** Botón de vista previa. Con preguntas, el asistente pregunta cómo se oyó y ajusta. */
@@ -12148,9 +12204,12 @@ public class MainActivity extends Activity {
 
     /** La lista abierta es de videos (versión 2.4) y no de audios. */
     private boolean laVideo;
+    private boolean laImagen; // la lista abierta es de imágenes (2.18)
+    private boolean laConFecha; // los nombres se muestran con su fecha (2.18)
 
     private String permisoLista() {
         if (Build.VERSION.SDK_INT < 33) return Manifest.permission.READ_EXTERNAL_STORAGE;
+        if (laImagen) return "android.permission.READ_MEDIA_IMAGES";
         return laVideo ? "android.permission.READ_MEDIA_VIDEO"
                 : "android.permission.READ_MEDIA_AUDIO";
     }
@@ -12190,9 +12249,19 @@ public class MainActivity extends Activity {
     /** Pide el permiso si hace falta, lee los audios y muestra las formas de verlos. */
     private void abrirListaAudios(final boolean video, final boolean varios,
             final Consumer<List<Uri>> alElegir, final Runnable siNoSePuede) {
+        abrirListaAudios(video, varios, alElegir, siNoSePuede, false);
+    }
+
+    /** Con porFecha se va directo a los grupos por fecha (versión 2.18). */
+    private void abrirListaAudios(final boolean video, final boolean varios,
+            final Consumer<List<Uri>> alElegir, final Runnable siNoSePuede,
+            final boolean porFecha) {
         laVideo = video;
+        laImagen = false;
+        laConFecha = false;
         if (checkSelfPermission(permisoLista()) != PackageManager.PERMISSION_GRANTED) {
-            alConcederAudios = () -> abrirListaAudios(video, varios, alElegir, siNoSePuede);
+            alConcederAudios = () -> abrirListaAudios(video, varios, alElegir, siNoSePuede,
+                    porFecha);
             alNegarAudios = siNoSePuede;
             requestPermissions(new String[] {permisoLista()}, PEDIDO_PERMISO_AUDIOS);
             return;
@@ -12229,7 +12298,8 @@ public class MainActivity extends Activity {
                 } else if (r.isEmpty()) {
                     aviso("No encontré " + laCosas() + " en el teléfono.");
                 } else {
-                    laFormas(r, varios, alElegir);
+                    if (porFecha) laFechas(r, varios, alElegir, null);
+                    else laFormas(r, varios, alElegir);
                 }
             });
         }).start();
@@ -12238,10 +12308,11 @@ public class MainActivity extends Activity {
     private void laFormas(final List<ListaAudios.Pieza> todos, final boolean varios,
             final Consumer<List<Uri>> alElegir) {
         final Runnable volverAqui = () -> laFormas(todos, varios, alElegir);
+        laConFecha = false;
         new AlertDialog.Builder(this)
                 .setTitle("Hay " + laCuantos(todos.size()))
                 .setItems(new String[] {"Todos, del más reciente al más antiguo", "Todos, por nombre",
-                    "Por carpetas", "Buscar por nombre"}, (d, cual) -> {
+                    "Por carpetas", "Buscar por nombre", "Por fecha"}, (d, cual) -> {
                         if (cual == 0) {
                             laElegir(laVideo ? "Videos recientes" : "Audios recientes", todos, true, varios, alElegir, volverAqui);
                         } else if (cual == 1) {
@@ -12249,8 +12320,10 @@ public class MainActivity extends Activity {
                                     volverAqui);
                         } else if (cual == 2) {
                             laCarpetas(todos, varios, alElegir, volverAqui);
-                        } else {
+                        } else if (cual == 3) {
                             laBuscar(todos, varios, alElegir, volverAqui);
+                        } else {
+                            laFechas(todos, varios, alElegir, volverAqui);
                         }
                     })
                 .setNegativeButton("Cancelar", null)
@@ -12258,12 +12331,104 @@ public class MainActivity extends Activity {
     }
 
     private String laCosas() {
-        return laVideo ? "videos" : "audios";
+        return laImagen ? "imágenes" : laVideo ? "videos" : "audios";
     }
 
     private String laCuantos(int n) {
+        if (laImagen) return n + (n == 1 ? " imagen" : " imágenes");
         String una = laVideo ? "video" : "audio";
         return n + " " + (n == 1 ? una : una + "s");
+    }
+
+    // ---------- Elegir por fecha (versión 2.18) ----------
+
+    private void laFechas(final List<ListaAudios.Pieza> todos, final boolean varios,
+            final Consumer<List<Uri>> alElegir, final Runnable atras) {
+        laConFecha = true;
+        final java.util.Map<String, List<ListaAudios.Pieza>> grupos = Fechas.grupos(todos);
+        final List<String> nombres = new ArrayList<>(grupos.keySet());
+        String[] etiquetas = new String[nombres.size()];
+        for (int i = 0; i < etiquetas.length; i++) {
+            etiquetas[i] = nombres.get(i) + ", " + laCuantos(grupos.get(nombres.get(i)).size());
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("¿De qué fecha?")
+                .setItems(etiquetas, (d, k) -> {
+                    final String nombre = nombres.get(k);
+                    final List<ListaAudios.Pieza> l = grupos.get(nombre);
+                    final Runnable aqui = () -> laFechas(todos, varios, alElegir, atras);
+                    // Un mes con muchos archivos se puede ver día por día.
+                    if (nombre.startsWith("Todo ") && l.size() > 15) {
+                        laDias(nombre, l, varios, alElegir, aqui);
+                    } else {
+                        laElegir(nombre, l, false, varios, alElegir, aqui);
+                    }
+                });
+        if (atras != null) b.setNegativeButton("Volver", (d, w) -> atras.run());
+        else b.setNegativeButton("Cancelar", null);
+        b.show();
+    }
+
+    private void laDias(final String mes, final List<ListaAudios.Pieza> lista, final boolean varios,
+            final Consumer<List<Uri>> alElegir, final Runnable atras) {
+        final java.util.Map<String, List<ListaAudios.Pieza>> dias = Fechas.porDia(lista);
+        final List<String> nombres = new ArrayList<>(dias.keySet());
+        String[] etiquetas = new String[nombres.size() + 1];
+        etiquetas[0] = mes + ", " + laCuantos(lista.size());
+        for (int i = 0; i < nombres.size(); i++) {
+            etiquetas[i + 1] = nombres.get(i) + ", " + laCuantos(dias.get(nombres.get(i)).size());
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("¿Qué día?")
+                .setItems(etiquetas, (d, k) -> laElegir(k == 0 ? mes : nombres.get(k - 1),
+                        k == 0 ? lista : dias.get(nombres.get(k - 1)), false, varios, alElegir,
+                        () -> laDias(mes, lista, varios, alElegir, atras)))
+                .setNegativeButton("Volver", (d, w) -> atras.run())
+                .show();
+    }
+
+    private void fotosPorFecha(final boolean varias, final Consumer<List<Uri>> alElegir) {
+        laVideo = false;
+        laImagen = true;
+        final Runnable otra = () -> elegirArchivo(PEDIDO_IMAGENES, "image/*", varias, alElegir);
+        if (checkSelfPermission(permisoLista()) != PackageManager.PERMISSION_GRANTED) {
+            alConcederAudios = () -> fotosPorFecha(varias, alElegir);
+            alNegarAudios = otra;
+            requestPermissions(new String[] {permisoLista()}, PEDIDO_PERMISO_AUDIOS);
+            return;
+        }
+        final boolean[] cancelado = {false};
+        final AlertDialog espera = new AlertDialog.Builder(this)
+                .setTitle("Buscando tus imágenes")
+                .setMessage("Estoy leyendo la lista de imágenes del teléfono. Un momento.")
+                .setNegativeButton("Cancelar", (d, w) -> cancelado[0] = true)
+                .setCancelable(false)
+                .create();
+        espera.show();
+        final int id = pantallaId;
+        new Thread(() -> {
+            List<ListaAudios.Pieza> lista = null;
+            String error = null;
+            try {
+                lista = ListaAudios.imagenes(this);
+            } catch (Throwable e) {
+                Registro.error("leer la lista de imágenes", e);
+                error = textoError(e);
+            }
+            final List<ListaAudios.Pieza> r = lista;
+            final String falla = error;
+            runOnUiThread(() -> {
+                try {
+                    espera.dismiss();
+                } catch (Exception ignorada) {
+                    // la pantalla ya no existe
+                }
+                if (cancelado[0] || id != pantallaId || isFinishing() || isDestroyed()) return;
+                if (falla != null) aviso("No pude leer la lista de imágenes. " + falla);
+                else if (r.isEmpty()) aviso("No encontré imágenes en el teléfono.");
+                else laFechas(r, varias, alElegir, null);
+            });
+        }).start();
     }
 
     private static List<ListaAudios.Pieza> laPorNombre(List<ListaAudios.Pieza> l) {
@@ -12330,6 +12495,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < etiquetas.length; i++) {
             ListaAudios.Pieza p = lista.get(i);
             etiquetas[i] = p.nombre
+                    + (laConFecha ? ", " + Fechas.diaYHora(p.fecha) : "")
                     + (p.durMs > 0 ? ", " + textoDuracion(p.durMs / 1000) : "")
                     + (conCarpeta ? ", en " + p.carpeta : "");
         }
@@ -12345,7 +12511,8 @@ public class MainActivity extends Activity {
             });
             b.setPositiveButton("Usar los marcados", (d, w) -> {
                 if (marcados.isEmpty()) {
-                    aviso("No marcaste ningún " + (laVideo ? "video." : "audio."));
+                    aviso(laImagen ? "No marcaste ninguna imagen."
+                            : "No marcaste ningún " + (laVideo ? "video." : "audio."));
                     atras.run();
                     return;
                 }
@@ -13973,6 +14140,7 @@ public class MainActivity extends Activity {
             maPcm = info.audio ? pcm : null;
             maIniMs = 0;
             maFinMs = (long) (info.seg * 1000);
+            maMomentos.lista.clear();
             String base = sinExtension(nombre);
             maNombreSalida = base.isEmpty() ? "Video con sticker" : base + " con sticker";
             alTerminar.run();
@@ -14017,27 +14185,48 @@ public class MainActivity extends Activity {
         ciclo("Tamaño", Marca.TAMANOS, () -> m.tamano, v -> m.tamano = v);
         ciclo("Intensidad", Marca.OPACIDADES, () -> m.opacidad, v -> m.opacidad = v);
         encabezado("Cuándo se ve");
-        texto("Se ve desde " + rvTiempo(maIniMs) + " hasta " + rvTiempo(maFinMs) + ". El video dura "
-                + rvTiempo((long) (maInfo.seg * 1000)) + ".");
-        if (maPcm != null) {
-            boton("Elegir el tramo escuchando", this::maMarcar);
-        }
-        boton("Que se vea en todo el video", () -> {
-            maIniMs = 0;
-            maFinMs = (long) (maInfo.seg * 1000);
+        ciclo("Aparece", MA_MODOS, () -> maDinamica ? 1 : 0, v -> {
+            maDinamica = v == 1;
             maPantalla();
         });
+        final long dura = (long) (maInfo.seg * 1000);
+        if (maDinamica) {
+            bloqueMomentos(maMomentos, dura, maPcm, "Elegir cuándo aparece", this::maPantalla);
+            ajustador("Cada aparición dura", () -> maSegundos, " segundos",
+                    "Que cada aparición dure menos", "Que cada aparición dure más",
+                    () -> maSegundos = Math.max(1, maSegundos - 1),
+                    () -> maSegundos = Math.min(60, maSegundos + 1), null);
+            casilla("Cambiar de lugar en cada aparición", maCambiaLugar, v -> maCambiaLugar = v);
+        } else {
+            texto("Se ve desde " + rvTiempo(maIniMs) + " hasta " + rvTiempo(maFinMs)
+                    + ". El video dura " + rvTiempo(dura) + ".");
+            if (maPcm != null) {
+                boton("Elegir el tramo escuchando", this::maMarcar);
+            }
+            boton("Que se vea en todo el video", () -> {
+                maIniMs = 0;
+                maFinMs = dura;
+                maPantalla();
+            });
+        }
         encabezado("Revisar y guardar");
         final TextView estado = texto("");
         estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        boton("Decir cómo queda", () ->
-                estado.setText(m.falta() != null ? m.falta() : m.enPalabras()));
+        boton("Decir cómo queda", () -> {
+            String que = m.falta() != null ? m.falta() : m.enPalabras();
+            if (m.falta() == null && maDinamica) {
+                que += maMomentos.vacio() ? " Todavía no elegiste en qué momentos aparece."
+                        : " Aparece " + maTramos().length + " veces, " + maSegundos
+                        + " segundos cada una" + (maCambiaLugar ? ", cambiando de lugar." : ".");
+            }
+            estado.setText(que);
+        });
         boton("Describir cómo queda con Gemini", () -> {
-            if (m.falta() != null) estado.setText(m.falta());
+            if (maFalta() != null) estado.setText(maFalta());
             else conClave(this::maDescribir, this::maPantalla);
         });
         boton("Qué estoy tapando, con Gemini", () -> {
-            if (m.falta() != null) estado.setText(m.falta());
+            if (maFalta() != null) estado.setText(maFalta());
             else conClave(this::maTapando, this::maPantalla);
         });
         texto("Para guardar hay que volver a comprimir el video completo: un video largo puede "
@@ -14045,10 +14234,39 @@ public class MainActivity extends Activity {
         final EditText nombre = campoNombre("Nombre del video", maNombreSalida);
         boton("Guardar el video", () -> {
             maNombreSalida = nombre.getText().toString();
-            if (m.falta() != null) aviso(m.falta());
+            if (maFalta() != null) aviso(maFalta());
             else maExportar();
         });
         boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private static final String[] MA_MODOS = {"en un tramo seguido",
+        "varias veces, en distintos momentos (marca dinámica)"};
+    private boolean maDinamica = false;
+    private boolean maCambiaLugar = true;
+    private int maSegundos = 4;
+    private final Momentos maMomentos = new Momentos();
+
+    private String maFalta() {
+        if (maMarca.falta() != null) return maMarca.falta();
+        if (maDinamica && maTramos().length == 0) return "Elige en qué momentos aparece la marca.";
+        return null;
+    }
+
+    /** Cuándo se ve la marca: cada tramo es {inicio en ms, fin en ms, lugar}. */
+    private long[][] maTramos() {
+        if (!maDinamica) return new long[][] {{maIniMs, maFinMs, maMarca.posicion}};
+        long total = (long) (maInfo.seg * 1000);
+        long[] ini = maMomentos.inicios(total, maSegundos * 1000L);
+        long[][] r = new long[ini.length][];
+        for (int i = 0; i < ini.length; i++) {
+            long fin = Math.min(total, ini[i] + maSegundos * 1000L);
+            if (i + 1 < ini.length) fin = Math.min(fin, ini[i + 1]);
+            int lugar = maCambiaLugar ? Marca.lugarDeAparicion(maMarca.posicion, i)
+                    : maMarca.posicion;
+            r[i] = new long[] {ini[i], fin, lugar};
+        }
+        return r;
     }
 
     private void maMarcar() {
@@ -14080,7 +14298,9 @@ public class MainActivity extends Activity {
         final Uri video = maUri;
         final Video.Info info = maInfo;
         final Marca m = maMarca.copia();
-        final long ini = maIniMs;
+        final long[][] tramos = maTramos();
+        final long ini = tramos[0][0];
+        m.posicion = (int) tramos[0][2];
         final String clave = claveGemini();
         final int idioma = prefs.getInt("desc_idioma", 0);
         final File jpg = cache("marca_vista.jpg");
@@ -14116,8 +14336,7 @@ public class MainActivity extends Activity {
         final Uri video = maUri;
         final Video.Info info = maInfo;
         final Marca m = maMarca.copia();
-        final long ini = maIniMs;
-        final long fin = maFinMs;
+        final long[][] tramos = maTramos();
         final String clave = claveGemini();
         final String[] resultado = new String[1];
         trabajar("Revisando qué tapa la marca",
@@ -14132,18 +14351,29 @@ public class MainActivity extends Activity {
                     for (String s : Marca.POSICIONES) lugares.append(s).append("; ");
                     JSONArray partes = new JSONArray();
                     partes.put(Gemini.texto("Estas son tres imágenes de un mismo video, al principio, "
-                            + "en medio y al final del tramo en que se ve una marca. " + m.enPalabras()
+                            + "en medio y al final del tiempo en que se ve una marca. " + m.enPalabras()
+                            + (tramos.length > 1 ? " La marca aparece varias veces y puede cambiar "
+                            + "de lugar entre una imagen y otra." : "")
                             + " Responde para una persona ciega, en español y en texto plano, sin "
                             + "Markdown. Primero di claramente si la marca tapa un rostro, un texto u "
                             + "otra cosa importante, y en cuál de los tres momentos. No adivines lo que "
                             + "queda debajo si no se puede saber: di lo que se ve alrededor. Después "
                             + "di qué lugares de esta lista quedan libres en los tres momentos y cuál "
                             + "recomiendas: " + lugares + "No identifiques a nadie por su rostro."));
-                    long largo = Math.max(0, fin - ini - 100);
                     for (int k = 0; k < 3; k++) {
                         if (c.si()) throw new Audio.Cancelacion();
-                        Bitmap b = FotoEnVideo.vistaCapa(this, video, ini + largo * k / 2,
-                                m.capa(this, w, h), w, h);
+                        long momento;
+                        Marca aqui = m.copia();
+                        if (tramos.length == 1) {
+                            long largo = Math.max(0, tramos[0][1] - tramos[0][0] - 100);
+                            momento = tramos[0][0] + largo * k / 2;
+                        } else {
+                            long[] tr = tramos[(tramos.length - 1) * k / 2];
+                            momento = tr[0];
+                            aqui.posicion = (int) tr[2];
+                        }
+                        Bitmap b = FotoEnVideo.vistaCapa(this, video, momento,
+                                aqui.capa(this, w, h), w, h);
                         java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
                         b.compress(Bitmap.CompressFormat.JPEG, 85, bo);
                         b.recycle();
@@ -14168,8 +14398,15 @@ public class MainActivity extends Activity {
         final File pcm = maPcm;
         final Marca m = maMarca.copia();
         final long total = (long) (info.seg * 1000);
-        final long iniUs = maIniMs < 100 ? 0 : maIniMs * 1000;
-        final long finUs = maFinMs >= total - 100 ? Long.MAX_VALUE : maFinMs * 1000;
+        final long[][] tramos = maTramos();
+        final long[] inis = new long[tramos.length];
+        final long[] fins = new long[tramos.length];
+        final int[] lugares = new int[tramos.length];
+        for (int i = 0; i < tramos.length; i++) {
+            inis[i] = tramos[i][0] < 100 ? 0 : tramos[i][0] * 1000;
+            fins[i] = tramos[i][1] >= total - 100 ? Long.MAX_VALUE : tramos[i][1] * 1000;
+            lugares[i] = (int) tramos[i][2];
+        }
         final String nombre = nombreArchivo(maNombreSalida, "Video con sticker") + ".mp4";
         final File imagen = cache("ma_imagen.mp4");
         final File m4a = cache("ma_audio.m4a");
@@ -14179,7 +14416,7 @@ public class MainActivity extends Activity {
                 "Estoy dibujando sobre la imagen. Mantén la aplicación abierta.",
                 (p, c) -> {
                     try {
-                        FotoEnVideo.ponerMarca(this, video, info, m, iniUs, finUs, imagen,
+                        FotoEnVideo.ponerMarca(this, video, info, m, inis, fins, lugares, imagen,
                                 escalar(p, 0, 85), c);
                         boolean copia = info.audio && VideoEdicion.audioCopiable(this, video);
                         File nuevo = null;
@@ -14200,6 +14437,369 @@ public class MainActivity extends Activity {
                 () -> videoGuardado(resultado[0], nombre, "",
                         "Cambiar el sticker o la marca de este video", this::maPantalla),
                 this::maPantalla);
+    }
+
+    // =====================================================================
+    // MOMENTOS PARA LAS MARCAS SONORA Y DINÁMICA (versión 2.18)
+    // =====================================================================
+
+    private int moCada = 30;
+
+    private String momentosEnPalabras(Momentos m) {
+        if (m.vacio()) return "Todavía no elegiste ningún momento.";
+        StringBuilder s = new StringBuilder(m.lista.size() == 1 ? "1 momento: "
+                : m.lista.size() + " momentos: ");
+        for (int i = 0; i < m.lista.size(); i++) {
+            long v = m.lista.get(i);
+            if (i > 0) s.append("; ");
+            s.append(v < 0 ? "al final" : rvTiempo(v));
+        }
+        return s.append(".").toString();
+    }
+
+    /** Elegir momentos escribiendo el tiempo, escuchando el video o cada ciertos segundos. */
+    private void bloqueMomentos(final Momentos m, final long durMs, final File pcm,
+            final String tituloEscucha, final Runnable volverAqui) {
+        texto(momentosEnPalabras(m) + " El video dura " + rvTiempo(durMs) + ".");
+        final EditText campo = campoNombre("Tiempos, separados por punto y coma o espacio. "
+                + "Ejemplo: 0:05; 1:30", "");
+        boton("Agregar los tiempos escritos", () -> {
+            List<Long> nuevos = new ArrayList<>();
+            for (String parte : campo.getText().toString().trim().split("[;\\s]+")) {
+                double seg = leerTiempo(parte);
+                if (seg < 0 || seg * 1000 >= durMs) {
+                    aviso("No pude usar " + (parte.isEmpty() ? "un tiempo vacío" : parte)
+                            + ". Escribe tiempos como 1:05, menores que la duración del video.");
+                    return;
+                }
+                nuevos.add(Math.round(seg * 1000));
+            }
+            for (long v : nuevos) m.agregar(v);
+            volverAqui.run();
+        });
+        if (pcm != null) {
+            boton("Elegir momentos escuchando el video", () ->
+                    momentosEscuchando(m, pcm, tituloEscucha, volverAqui));
+        }
+        boton("Agregar al principio", () -> {
+            m.agregar(0);
+            volverAqui.run();
+        });
+        boton("Agregar al final", () -> {
+            m.agregar(Momentos.AL_FINAL);
+            volverAqui.run();
+        });
+        ajustador("Repetir cada", () -> moCada, " segundos", "Repetir más seguido",
+                "Repetir más separado", () -> moCada = Math.max(5, moCada - 5),
+                () -> moCada = Math.min(600, moCada + 5), null);
+        boton("Agregar un momento cada ese tiempo, en todo el video", () -> {
+            for (long v = 0; v < durMs; v += moCada * 1000L) m.agregar(v);
+            if (m.lista.size() >= Momentos.MAXIMO) {
+                aviso("Se llegó al máximo de " + Momentos.MAXIMO + " momentos.");
+            }
+            volverAqui.run();
+        });
+        if (!m.vacio()) {
+            boton("Borrar un momento", () -> {
+                String[] n = new String[m.lista.size()];
+                for (int i = 0; i < n.length; i++) {
+                    long v = m.lista.get(i);
+                    n[i] = v < 0 ? "Al final" : rvTiempo(v);
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("¿Qué momento quieres borrar?")
+                        .setItems(n, (d, k) -> {
+                            m.lista.remove(k);
+                            volverAqui.run();
+                        })
+                        .setNegativeButton("Cancelar", null)
+                        .show();
+            });
+            boton("Borrar todos los momentos", () -> {
+                m.lista.clear();
+                volverAqui.run();
+            });
+        }
+    }
+
+    private void momentosEscuchando(final Momentos m, final File pcm, String titulo,
+            final Runnable volverAqui) {
+        final Marcas marcas = new Marcas(pcm, pcm.length() / Audio.BYTES_MARCO);
+        nuevaPantalla(titulo, volverAqui);
+        String t = "Escucha el video y toca Agregar este momento cada vez que llegues a donde la "
+                + "quieres. Puedes agregar varios.";
+        texto(t);
+        guia(t);
+        final SeekBar[] posicion = new SeekBar[1];
+        final TextView[] estado = new TextView[1];
+        estado[0] = bloqueReproductor(marcas, posicion, null, e -> boton("Agregar este momento",
+                () -> {
+                    long ms = momentoActual(marcas) * 1000 / Audio.HZ;
+                    boolean puesto = m.agregar(ms);
+                    ponerBarra(posicion[0], marcas.pos);
+                    e.setText(puesto ? "Agregado: " + rvTiempo(ms) + ". Toca Reproducir para seguir."
+                            : "Ese momento ya estaba o se llegó al máximo.");
+                }));
+        boton("Listo", volverAqui);
+    }
+
+    // =====================================================================
+    // MARCA DE AGUA SONORA (versión 2.18, sugerencia de Karime)
+    // =====================================================================
+
+    private static final int PEDIDO_MARCA_SONORA = 2181;
+    private Uri msUri;
+    private String msNombre;
+    private Video.Info msInfo;
+    private File msPcm; // el sonido del video, o null
+    private String msMarcaNombre; // null: todavía no hay marca
+    private final Momentos msMomentos = new Momentos();
+    private int msVolumen = 100;
+    private boolean msBajar = true;
+    private String msNombreSalida = "Video con marca sonora";
+
+    private File msMarca() {
+        return new File(getFilesDir(), "marca_sonora.pcm");
+    }
+
+    private void msCargar(final Uri u, final String nombre, final Video.Info info) {
+        final File pcm = cache("sonora_video.pcm");
+        leerSonido(u, info, pcm, () -> {
+            msUri = u;
+            msNombre = nombre;
+            msInfo = info;
+            msPcm = info.audio ? pcm : null;
+            msMomentos.lista.clear();
+            String base = sinExtension(nombre);
+            msNombreSalida = base.isEmpty() ? "Video con marca sonora" : base + " con marca sonora";
+            msPantalla();
+        }, this::msPantalla);
+    }
+
+    private void msPantalla() {
+        // Si otra herramienta limpió los archivos de trabajo, hay que volver a elegir el video.
+        if (msPcm != null && !msPcm.exists()) {
+            msUri = null;
+            msPcm = null;
+        }
+        nuevaPantalla("Marca de agua sonora", this::mostrarMenu);
+        String g = "Elige el video, crea el sonido de tu marca, di en qué momentos suena y guárdalo. "
+                + "Tu video original no se cambia.";
+        texto(g);
+        guia(g);
+        encabezado("Video");
+        texto(msUri == null ? "Todavía no elegiste el video." : textoVideo(msNombre, msInfo));
+        boton(msUri == null ? "Elegir el video" : "Cambiar el video", () ->
+                elegirVideo((u, i) -> msCargar(u, nombreDe(u), i), this::msPantalla));
+
+        encabezado("El sonido de tu marca");
+        if (msMarcaNombre == null && msMarca().length() > 0) {
+            msMarcaNombre = prefs.getString("ms_nombre", "tu marca anterior");
+        }
+        texto(msMarcaNombre == null ? "Todavía no tienes una marca." : "Marca: " + msMarcaNombre
+                + ". Dura " + duracion(msMarca().length() / Audio.BYTES_MARCO) + ".");
+        final EditText frase = campoNombre("Frase que dirá la voz del teléfono, por ejemplo el "
+                + "nombre de tu canal", prefs.getString("ms_frase", ""));
+        boton("Crear la marca con esa frase", () -> {
+            String f = frase.getText().toString().trim();
+            if (f.isEmpty()) {
+                aviso("Escribe primero la frase.");
+                return;
+            }
+            prefs.edit().putString("ms_frase", f).apply();
+            msCrearVoz(f);
+        });
+        boton("Usar un audio mío como marca, de 15 segundos o menos", () ->
+                elegirArchivo(PEDIDO_MARCA_SONORA, "audio/*", false, uris -> msUsarAudio(uris.get(0))));
+        if (msMarcaNombre != null) {
+            boton("Escuchar la marca", () -> {
+                try {
+                    if (tts != null) tts.stop();
+                    reproducir(Audio.tramo(msMarca(), 0, MarcaSonora.MAX_SEG), () -> {
+                        // no hace falta
+                    });
+                } catch (Exception e) {
+                    aviso("No pude reproducirla. " + textoError(e));
+                }
+            });
+        }
+        if (msUri == null || msMarcaNombre == null) {
+            boton("Volver al menú", this::mostrarMenu);
+            return;
+        }
+        encabezado("Cuándo suena");
+        bloqueMomentos(msMomentos, (long) (msInfo.seg * 1000), msPcm, "Elegir cuándo suena",
+                this::msPantalla);
+        encabezado("Volumen");
+        ajustador("Volumen de la marca", () -> msVolumen, " por ciento",
+                "Marca más suave", "Marca más fuerte",
+                () -> msVolumen = Math.max(10, msVolumen - 10),
+                () -> msVolumen = Math.min(200, msVolumen + 10), null);
+        casilla("Bajar el sonido del video mientras suena la marca", msBajar, v -> msBajar = v);
+        encabezado("Revisar y guardar");
+        boton("Escuchar cómo queda, desde un poco antes de la primera marca", this::msEscuchar);
+        final EditText nombre = campoNombre("Nombre del video", msNombreSalida);
+        boton("Guardar el video", () -> {
+            msNombreSalida = nombre.getText().toString();
+            msExportar();
+        });
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void msUsarAudio(final Uri u) {
+        final String nombre = nombreDe(u);
+        final File tmp = cache("sonora_nueva.pcm");
+        prepararAudio(u, nombre, tmp, marcos -> {
+            if (marcos > (long) MarcaSonora.MAX_SEG * Audio.HZ) {
+                tmp.delete();
+                mostrarError("La marca puede durar como máximo 15 segundos. Recorta el audio primero.",
+                        this::msPantalla);
+                return;
+            }
+            msMarca().delete();
+            if (!tmp.renameTo(msMarca())) {
+                mostrarError("No pude guardar la marca. Revisa el espacio del teléfono.",
+                        this::msPantalla);
+                return;
+            }
+            msMarcaNombre = "el audio " + nombre;
+            prefs.edit().putString("ms_nombre", msMarcaNombre).apply();
+            msPantalla();
+        }, this::msPantalla);
+    }
+
+    /** La voz del teléfono dice la frase dentro de un archivo, sin usar internet. */
+    private void msCrearVoz(final String frase) {
+        final File wav = cache("sonora_voz.wav");
+        final File tmp = cache("sonora_nueva.pcm");
+        trabajar("Creando la marca", "La voz del teléfono está grabando tu frase.", (p, c) -> {
+            final java.util.concurrent.CountDownLatch listo =
+                    new java.util.concurrent.CountDownLatch(1);
+            final java.util.concurrent.CountDownLatch hecho =
+                    new java.util.concurrent.CountDownLatch(1);
+            final int[] estado = {TextToSpeech.ERROR, TextToSpeech.ERROR};
+            String motor = prefs.getString("tts_motor", "");
+            // Una voz aparte: la del asistente puede interrumpirse al hablar en la pantalla.
+            TextToSpeech voz = new TextToSpeech(this, s -> {
+                estado[0] = s;
+                listo.countDown();
+            }, motor.isEmpty() ? null : motor);
+            try {
+                if (!listo.await(15, java.util.concurrent.TimeUnit.SECONDS)
+                        || estado[0] != TextToSpeech.SUCCESS) {
+                    throw new Exception("No pude iniciar la voz del teléfono.");
+                }
+                Voces.aplicar(voz, prefs);
+                voz.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                    @Override
+                    public void onStart(String id) {
+                        // no hace falta
+                    }
+
+                    @Override
+                    public void onDone(String id) {
+                        estado[1] = TextToSpeech.SUCCESS;
+                        hecho.countDown();
+                    }
+
+                    @Override
+                    public void onError(String id) {
+                        hecho.countDown();
+                    }
+                });
+                wav.delete();
+                if (voz.synthesizeToFile(frase, new Bundle(), wav, "marca") != TextToSpeech.SUCCESS
+                        || !hecho.await(60, java.util.concurrent.TimeUnit.SECONDS)
+                        || estado[1] != TextToSpeech.SUCCESS) {
+                    throw new Exception("La voz del teléfono no pudo grabar la frase. Prueba otra voz "
+                            + "en Asistente y voz, o usa un audio tuyo.");
+                }
+                Audio.decodificar(this, Uri.fromFile(wav), tmp, null, c);
+                msMarca().delete();
+                if (tmp.length() == 0 || !tmp.renameTo(msMarca())) {
+                    throw new Exception("No pude guardar la marca.");
+                }
+            } finally {
+                voz.shutdown();
+                wav.delete();
+            }
+        }, () -> {
+            msMarcaNombre = "la frase " + frase;
+            prefs.edit().putString("ms_nombre", msMarcaNombre).apply();
+            msPantalla();
+        }, this::msPantalla);
+    }
+
+    /** Los momentos en marcos, según lo que dura la marca. */
+    private long[] msInicios() {
+        long largo = msMarca().length() / Audio.BYTES_MARCO * 1000 / Audio.HZ;
+        long[] ms = msMomentos.inicios((long) (msInfo.seg * 1000), largo);
+        long[] r = new long[ms.length];
+        for (int i = 0; i < r.length; i++) r[i] = ms[i] * Audio.HZ / 1000;
+        return r;
+    }
+
+    private void msMezclar(long[] inicios, File destino, Audio.Progreso p, Audio.Cancelado c)
+            throws Exception {
+        MarcaSonora.mezclar(msPcm, Math.round(msInfo.seg * Audio.HZ), msMarca(), inicios, msVolumen,
+                msBajar, destino, p, c);
+    }
+
+    private void msEscuchar() {
+        final long[] inicios = msInicios();
+        if (inicios.length == 0) {
+            aviso("Elige primero en qué momentos suena.");
+            return;
+        }
+        final File mezcla = cache("sonora_mezcla.pcm");
+        trabajar("Preparando la muestra", "Estoy poniendo la marca en el sonido.",
+                (p, c) -> msMezclar(inicios, mezcla, p, c),
+                () -> {
+                    msPantalla();
+                    try {
+                        if (tts != null) tts.stop();
+                        reproducir(Audio.tramo(mezcla, Math.max(0, inicios[0] - 3L * Audio.HZ), 20),
+                                () -> {
+                                    // no hace falta
+                                });
+                    } catch (Exception e) {
+                        aviso("No pude reproducirla. " + textoError(e));
+                    }
+                }, this::msPantalla);
+    }
+
+    private void msExportar() {
+        final long[] inicios = msInicios();
+        if (inicios.length == 0) {
+            aviso("Elige primero en qué momentos suena.");
+            return;
+        }
+        final Uri video = msUri;
+        final Video.Info info = msInfo;
+        final String nombre = nombreArchivo(msNombreSalida, "Video con marca sonora") + ".mp4";
+        final File mezcla = cache("sonora_mezcla.pcm");
+        final File m4a = cache("sonora.m4a");
+        final File salida = cache("sonora_salida.mp4");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Poniendo la marca sonora",
+                "La imagen se copia sin volver a comprimirla. Puedes usar otras aplicaciones.",
+                (p, c) -> {
+                    try {
+                        msMezclar(inicios, mezcla, escalar(p, 0, 30), c);
+                        Audio.pcmAM4a(mezcla, m4a, escalar(p, 30, 65), c);
+                        VideoEdicion.copiar(this, video, m4a, false, info.giro, 0, Long.MAX_VALUE, 1.0,
+                                salida, escalar(p, 65, 95), c);
+                        resultado[0] = Audio.guardar(this, salida, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        mezcla.delete();
+                        m4a.delete();
+                        salida.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre, "",
+                        "Cambiar la marca sonora de este video", this::msPantalla),
+                this::msPantalla);
     }
 
     // =====================================================================

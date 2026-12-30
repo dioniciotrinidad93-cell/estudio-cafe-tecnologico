@@ -10,6 +10,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Para que un trabajo largo siga al usar otras aplicaciones (versión 2.18). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Para elegir fotos por fecha (versión 2.18). -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+
     <!-- Para la guía con vibraciones al grabar (versión 2.15). -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
@@ -89,5 +94,11 @@
             android:name=".ServicioGrabacion"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- Para que un trabajo largo siga en segundo plano (versión 2.18). -->
+        <service
+            android:name=".ServicioTrabajo"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

@@ -1,1 +1,1 @@
-Versión 2.17: crea tu marca de agua y ponla en una o varias fotos, revísala con Gemini, separa pistas de canciones de hasta 6 minutos y el modelo nuevo de transcripción deja de ser experimental.
+Versión 2.18: marca de agua sonora en video, marca de agua dinámica, elegir archivos por fecha, los trabajos largos siguen mientras usas otras aplicaciones y la música sola al mezclar ahora llega hasta 2 minutos.
