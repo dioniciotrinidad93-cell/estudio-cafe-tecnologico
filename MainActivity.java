@@ -51,6 +51,9 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import android.media.projection.MediaProjectionManager;
+import java.io.OutputStream;
+import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -1192,6 +1195,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int pedido, int resultado, Intent datos) {
         super.onActivityResult(pedido, resultado, datos);
+        if (pedido == PEDIDO_PANTALLA) {
+            if (resultado != RESULT_OK || datos == null) {
+                aviso("No se empezó a grabar: hace falta que aceptes el aviso de Android.");
+                return;
+            }
+            ServicioPantalla.iniciar(this, resultado, datos, gpSonido == 0
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED);
+            aviso("Grabando la pantalla. Para terminar, vuelve a Estudio o abre las "
+                    + "notificaciones y toca Detener y guardar.");
+            contenido.postDelayed(this::gpPantalla, 800);
+            return;
+        }
         if (pedido == PEDIDO_DICTADO) {
             Consumer<String> oir = alDictar;
             alDictar = null;
@@ -1498,6 +1514,8 @@ public class MainActivity extends Activity {
         boton("Cambiar el tono del sonido de un video", () -> entrar(this::tvInicio, this::tvManual));
         boton("Reducir el ruido de fondo de un video", () -> entrar(this::nvInicio, this::nvManual));
         boton("Poner una imagen al final de un video", () -> entrar(this::fiInicio, this::fiManual));
+        boton("Logo al final de un video, con sonido y brillo", this::lgPantalla);
+        boton("Grabar la pantalla", this::gpPantalla);
         boton("Revisar un video para Instagram y Facebook", () -> entrar(this::igInicio, this::igManual));
         boton("Agregar efectos de sonido a un video", () -> entrar(this::evInicio, this::evManual));
         boton("Reproducir un audio o un video", this::menuReproducir);
@@ -1531,6 +1549,7 @@ public class MainActivity extends Activity {
         boton("Transcribir un audio a texto", () -> entrar(this::trInicio, this::trManual));
         boton("Separar voz e instrumentos", this::xpInicio);
         boton("Proyectos de video guardados", this::mostrarProyectos);
+        boton("Guía de la aplicación: pregúntale a Gemini", this::gaPantalla);
         boton("Comando de voz: abrir archivos y más", this::mostrarComandos);
         boton("Clave de Gemini", () -> mostrarClave(this::mostrarMenu, this::mostrarMenu));
         boton("Asistente y voz", this::mostrarAsistente);
@@ -7965,6 +7984,7 @@ public class MainActivity extends Activity {
     }
 
     private void efReiniciar() {
+        efDelTaller = false;
         efEsVideo = false;
         efPcm = null;
         efNombre = null;
@@ -13368,6 +13388,7 @@ public class MainActivity extends Activity {
         boton("Cambiar el tono", this::tlTono);
         boton("Desvanecer el inicio y el final", this::tlDesvanecer);
         if (tlVideo != null) {
+            boton("Agregar efectos de sonido", this::tlEfectosAbrir);
             boton(tlSubsSirven() ? "Subtítulos: hay " + tlSubs.size() + ", revisar o quitar"
                     : "Poner subtítulos automáticos", this::tlSubtitulos);
             if (!tlSubs.isEmpty() && !tlSubsSirven()) {
@@ -14418,13 +14439,9 @@ public class MainActivity extends Activity {
                     try {
                         FotoEnVideo.ponerMarca(this, video, info, m, inis, fins, lugares, imagen,
                                 escalar(p, 0, 85), c);
-                        boolean copia = info.audio && VideoEdicion.audioCopiable(this, video);
-                        File nuevo = null;
-                        if (pcm != null && !copia) {
-                            Audio.pcmAM4a(pcm, m4a, escalar(p, 85, 93), c);
-                            nuevo = m4a;
-                        }
-                        FotoEnVideo.ponerSonido(this, imagen, video, nuevo, copia, info.giro,
+                        File nuevo = sonidoParaCompartir(video, info, pcm, m4a,
+                                escalar(p, 85, 93), c);
+                        FotoEnVideo.ponerSonido(this, imagen, video, nuevo, false, info.giro,
                                 info.seg, salida, c);
                         resultado[0] = Audio.guardar(this, salida, nombre, "video/mp4", true);
                         p.porcentaje(100);
@@ -15667,7 +15684,7 @@ public class MainActivity extends Activity {
     }
 
     private void evInicio() {
-        if (!efEsVideo) efReiniciar();
+        if (!efEsVideo || efDelTaller) efReiniciar();
         nuevaPantalla("Efectos de sonido en un video", this::mostrarMenu);
         String t = "Vamos a poner tus efectos de sonido en momentos exactos de un video. Te guiaré en "
                 + "cuatro pasos: el video, Mis efectos, colocar los efectos y guardar.";
@@ -15709,7 +15726,7 @@ public class MainActivity extends Activity {
     }
 
     private void evManual() {
-        if (!efEsVideo) efReiniciar();
+        if (!efEsVideo || efDelTaller) efReiniciar();
         nuevaPantalla("Efectos en un video, modo manual", this::mostrarMenu);
         encabezado("Video");
         evBloqueVideo(this::evManual);
@@ -15722,6 +15739,329 @@ public class MainActivity extends Activity {
             evBloqueGuardar(this::evManual);
         }
         boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // =====================================================================
+    // VERSIÓN 2.19: sonido al compartir, efectos en el taller, logo final,
+    // grabadora de pantalla y guía de la aplicación
+    // =====================================================================
+
+    /**
+     * El sonido de un video con texto, subtítulos o sticker se vuelve a codificar siempre: al
+     * copiarlo tal cual, algunos videos quedaban mudos al compartirlos. Devuelve null si el video
+     * no tiene sonido.
+     */
+    private File sonidoParaCompartir(Uri video, Video.Info info, File pcm, File m4a,
+            Audio.Progreso p, Audio.Cancelado c) throws Exception {
+        if (pcm != null) {
+            Audio.pcmAM4a(pcm, m4a, p, c);
+            return m4a;
+        }
+        if (!info.audio) return null;
+        File tmp = cache("compartir_sonido.pcm");
+        try {
+            Audio.decodificar(this, video, tmp, null, c);
+            Audio.pcmAM4a(tmp, m4a, p, c);
+            return m4a;
+        } finally {
+            tmp.delete();
+        }
+    }
+
+    // ----- Efectos de sonido dentro del taller de video (Camila, de Argentina) -----
+
+    private boolean efDelTaller = false;
+
+    private void tlEfectosAbrir() {
+        efReiniciar();
+        efDelTaller = true;
+        efEsVideo = true;
+        evConSonido = tlAct;
+        efPcm = tlAct;
+        efMarcos = tlMarcos();
+        efNombre = tlNombre;
+        tlEfectos();
+    }
+
+    private void tlEfectos() {
+        nuevaPantalla("Taller: efectos de sonido", () -> {
+            efReiniciar();
+            tlPantalla();
+        });
+        String g = "Primero revisa tus efectos, luego colócalos escuchando y al final aplícalos. "
+                + "La duración del video no cambia.";
+        guia(g);
+        texto(g);
+        encabezado("Mis efectos");
+        efBloqueBiblioteca(this::tlEfectos);
+        encabezado("Efectos colocados");
+        efBloqueColocar(this::tlEfectos);
+        if (!efColocados.isEmpty()) {
+            boton("Aplicar los efectos al video del taller", this::tlEfectosAplicar);
+        }
+        boton("Atrás, sin aplicar", () -> {
+            efReiniciar();
+            tlPantalla();
+        });
+    }
+
+    private void tlEfectosAplicar() {
+        final EfArreglos a = efArreglos(efColocados);
+        final int n = efColocados.size();
+        efReiniciar();
+        tlAplicarOp(n == 1 ? "1 efecto de sonido" : n + " efectos de sonido",
+                "Poniendo los efectos", "Estoy mezclando los efectos con el sonido.",
+                (in, out, p, c) -> {
+                    try (OutputStream os = new BufferedOutputStream(new FileOutputStream(out))) {
+                        Audio.mezclarEfectos(in, a.archivos, a.segundos, a.volumenes, a.parteIni,
+                                a.parteDur, 0, in.length() / Audio.BYTES_MARCO, (d, marcos) -> {
+                                    byte[] b = new byte[marcos * Audio.BYTES_MARCO];
+                                    for (int i = 0; i < marcos * 2; i++) {
+                                        b[2 * i] = (byte) d[i];
+                                        b[2 * i + 1] = (byte) (d[i] >> 8);
+                                    }
+                                    os.write(b);
+                                }, p, c, 0, 100);
+                    }
+                });
+    }
+
+    // ----- Logo al final con sonido y brillo (Arcángel Fredes, de Argentina) -----
+
+    private static final String[] LG_FONDOS = {"negro", "blanco", "azul oscuro", "café"};
+    private static final int[] LG_COLORES = {0xFF000000, 0xFFFFFFFF, 0xFF0B1F4D, 0xFF3E2418};
+    private static final int[] LG_SEG = {3, 4, 5};
+    private static final String[] LG_SEG_TXT = {"3 segundos", "4 segundos", "5 segundos"};
+
+    private Uri lgVideo;
+    private String lgVideoNombre;
+    private Video.Info lgInfo;
+    private Uri lgLogo;
+    private String lgLogoNombre;
+    private int lgFondo = 0;
+    private int lgTiempo = 1;
+    private int lgSonido = 0; // 0 campanas, 1 sin sonido, 2 o más: un efecto de Mis efectos
+
+    private void lgPantalla() {
+        nuevaPantalla("Logo al final de un video", this::mostrarMenu);
+        String g = "Elige el video, tu logo, el color del lienzo y el sonido. El logo aparece al "
+                + "final, crece un poco y un brillo lo cruza. Queda mejor un logo con fondo "
+                + "transparente.";
+        guia(g);
+        texto(g);
+        texto(lgVideo == null ? "Todavía no elegiste el video." : textoVideo(lgVideoNombre, lgInfo));
+        boton(lgVideo == null ? "Elegir el video" : "Cambiar el video", () ->
+                elegirVideo((u, i) -> {
+                    lgVideo = u;
+                    lgVideoNombre = nombreDe(u);
+                    lgInfo = i;
+                    lgPantalla();
+                }, this::lgPantalla));
+        texto(lgLogo == null ? "Todavía no elegiste el logo." : "Logo: " + lgLogoNombre + ".");
+        boton(lgLogo == null ? "Elegir la imagen del logo" : "Cambiar el logo", () ->
+                elegirOrigenImagenes(false, uris -> {
+                    lgLogo = uris.get(0);
+                    lgLogoNombre = nombreDe(lgLogo);
+                    lgPantalla();
+                }));
+        ciclo("Color del lienzo", LG_FONDOS, () -> lgFondo, v -> lgFondo = v);
+        ciclo("Cuánto dura", LG_SEG_TXT, () -> lgTiempo, v -> lgTiempo = v);
+        final File[] propios = efLista();
+        final String[] sonidos = new String[propios.length + 2];
+        sonidos[0] = "campanas de brillo";
+        sonidos[1] = "sin sonido";
+        for (int i = 0; i < propios.length; i++) sonidos[i + 2] = efNombreDe(propios[i]);
+        if (lgSonido >= sonidos.length) lgSonido = 0;
+        ciclo("Sonido", sonidos, () -> lgSonido, v -> lgSonido = v);
+        final TextView estado = texto("");
+        estado.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        boton("Escuchar el sonido elegido", () -> {
+            detenerVista();
+            if (lgSonido == 1) {
+                estado.setText("Elegiste sin sonido.");
+                return;
+            }
+            try {
+                File f = lgSonido == 0 ? cache("lg_muestra.pcm") : propios[lgSonido - 2];
+                if (lgSonido == 0) Campanas.escribir(f, LG_SEG[lgTiempo]);
+                escucharPcm(f, 0, LG_SEG[lgTiempo], estado, "Escuchando.", "Terminó la muestra.");
+            } catch (Exception e) {
+                estado.setText("No pude preparar el sonido.");
+            }
+        });
+        if (lgVideo == null || lgLogo == null) {
+            texto("Para guardar, elige el video y el logo.");
+        } else {
+            final EditText nombre = campoNombre("Nombre del video",
+                    sinExtension(lgVideoNombre) + " con logo");
+            boton("Guardar el video con el logo al final", () -> {
+                detenerVista();
+                lgExportar(nombre.getText().toString(),
+                        lgSonido >= 2 ? propios[lgSonido - 2] : null);
+            });
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    private void lgExportar(String escrito, final File propio) {
+        final Uri video = lgVideo;
+        final Video.Info info = lgInfo;
+        final Uri logo = lgLogo;
+        final int color = LG_COLORES[lgFondo];
+        final int sonido = lgSonido;
+        final double seg = LG_SEG[lgTiempo];
+        final String nombre = nombreArchivo(escrito, "Video con logo") + ".mp4";
+        final File imagen = cache("lg_imagen.mp4");
+        final File delVideo = cache("lg_video.pcm");
+        final File nuevoSonido = cache("lg_sonido.pcm");
+        final File largo = cache("lg_largo.pcm");
+        final File todo = cache("lg_todo.pcm");
+        final File m4a = cache("lg_audio.m4a");
+        final File salida = cache("lg_salida.mp4");
+        final Uri[] resultado = new Uri[1];
+        trabajar("Poniendo el logo al final",
+                "Estoy preparando el logo y volviendo a comprimir el video. Mantén la aplicación "
+                        + "abierta.",
+                (p, c) -> {
+                    try {
+                        Bitmap b = Video.cargar(this, logo, 1600);
+                        FotoEnVideo.logoAlFinal(this, video, info, b, color, seg, imagen,
+                                escalar(p, 0, 80), c);
+                        File audio = null;
+                        if (info.audio || sonido != 1) {
+                            long marcosVideo = Math.max(1, Math.round(info.seg * Audio.HZ));
+                            long marcosLogo = Math.round(seg * Audio.HZ);
+                            if (info.audio) {
+                                Audio.decodificar(this, video, delVideo, escalar(p, 80, 86), c);
+                            }
+                            File fuente = null;
+                            if (sonido == 0) {
+                                Campanas.escribir(nuevoSonido, seg);
+                                fuente = nuevoSonido;
+                            } else if (propio != null) {
+                                fuente = propio;
+                            }
+                            // Con silencio hasta completar lo que dura el logo.
+                            VideoEdicion.ajustarLargo(fuente, largo, marcosLogo, c);
+                            FotoEnVideo.juntarEnExtremo(info.audio ? delVideo : null, marcosVideo,
+                                    largo, false, todo, c);
+                            Audio.pcmAM4a(todo, m4a, escalar(p, 86, 94), c);
+                            audio = m4a;
+                        }
+                        FotoEnVideo.ponerSonido(this, imagen, video, audio, false, info.giro,
+                                info.seg + seg, salida, c);
+                        resultado[0] = Audio.guardar(this, salida, nombre, "video/mp4", true);
+                        p.porcentaje(100);
+                    } finally {
+                        imagen.delete();
+                        delVideo.delete();
+                        nuevoSonido.delete();
+                        largo.delete();
+                        todo.delete();
+                        m4a.delete();
+                        salida.delete();
+                    }
+                },
+                () -> videoGuardado(resultado[0], nombre, " Al final aparece tu logo.",
+                        "Probar otro logo o sonido", this::lgPantalla),
+                this::lgPantalla);
+    }
+
+    // ----- Grabadora de pantalla -----
+
+    private static final int PEDIDO_PANTALLA = 2190;
+    private int gpSonido = 0;
+
+    private void gpPantalla() {
+        nuevaPantalla("Grabar la pantalla", this::mostrarMenu);
+        final int aqui = pantallaId;
+        // Solo se actualiza sola si sigues en esta pantalla: no te saca de otra herramienta.
+        ServicioPantalla.alTerminar = () -> {
+            if (!isDestroyed() && pantallaId == aqui) gpPantalla();
+        };
+        if (ServicioPantalla.grabando) {
+            String t = "Se está grabando la pantalla. Puedes ir a otras aplicaciones. Para "
+                    + "terminar, toca Detener aquí o en la notificación.";
+            texto(t);
+            guia(t);
+            boton("Detener y guardar la grabación", () -> ServicioPantalla.detener(this));
+        } else if (ServicioPantalla.guardando) {
+            texto("Guardando la grabación.");
+        } else {
+            if (ServicioPantalla.resultado != null) {
+                texto("Última grabación guardada en Películas: " + ServicioPantalla.nombre + ".");
+                final Uri u = ServicioPantalla.resultado;
+                boton("Reproducir la grabación", () -> abrirArchivo(u, "video/mp4"));
+                boton("Compartir la grabación", () -> compartir(u, "video/mp4"));
+                botonesDelVideo(u, ServicioPantalla.nombre);
+            } else if (ServicioPantalla.error != null) {
+                texto(ServicioPantalla.error);
+            }
+            String t = "Graba lo que ocurre en tu pantalla. Con micrófono se oye tu voz y lo que "
+                    + "suene por el altavoz, incluido el lector de pantalla. El sonido interno del "
+                    + "teléfono no se graba. Android te pedirá confirmar cada vez. Cuidado con "
+                    + "contraseñas y mensajes: todo lo que se ve queda en el video.";
+            texto(t);
+            guia(t);
+            ciclo("Sonido", new String[] {"con micrófono", "sin sonido"}, () -> gpSonido,
+                    v -> gpSonido = v);
+            boton("Empezar a grabar", () -> {
+                Runnable pedir = () -> {
+                    MediaProjectionManager mpm = (MediaProjectionManager)
+                            getSystemService(MEDIA_PROJECTION_SERVICE);
+                    startActivityForResult(mpm.createScreenCaptureIntent(), PEDIDO_PANTALLA);
+                };
+                // El mismo permiso de micrófono y de avisos que usa la grabadora de audio.
+                if (gpSonido == 0) conMicrofono(pedir);
+                else pedir.run();
+            });
+        }
+        boton("Volver al menú", this::mostrarMenu);
+    }
+
+    // ----- Guía de la aplicación con Gemini -----
+
+    private String gaPregunta = "";
+    private String gaRespuesta = "";
+
+    private void gaPantalla() {
+        nuevaPantalla("Guía de la aplicación", this::mostrarMenu);
+        String g = "Pregunta cómo se hace algo en Estudio. Contesta Gemini, con tu clave, y puede "
+                + "equivocarse.";
+        guia(gaRespuesta.isEmpty() ? g : "Listo, la respuesta está en pantalla.");
+        texto(g);
+        TextView respuesta = null;
+        if (!gaRespuesta.isEmpty()) {
+            texto("Tu pregunta: " + gaPregunta);
+            respuesta = texto(gaRespuesta);
+        }
+        final EditText campo = campoNombre("Escribe tu pregunta", "");
+        boton("Preguntar", () -> {
+            String q = campo.getText().toString().trim();
+            if (q.isEmpty()) {
+                aviso("Primero escribe tu pregunta.");
+                return;
+            }
+            gaPreguntar(q);
+        });
+        boton("Preguntar hablando, con el micrófono", () ->
+                dictar("Di tu pregunta sobre la aplicación", "es-MX", this::gaPreguntar));
+        boton("Volver al menú", this::mostrarMenu);
+        if (respuesta != null) enfocarVista(respuesta);
+    }
+
+    private void gaPreguntar(final String q) {
+        conClave(() -> {
+            final String clave = claveGemini();
+            final String[] r = new String[1];
+            trabajar("Preguntando a la guía", "Gemini está preparando la respuesta.",
+                    (p, c) -> r[0] = GuiaApp.preguntar(clave, Gemini.orden(clave, true), q, c),
+                    () -> {
+                        gaPregunta = q;
+                        gaRespuesta = r[0];
+                        gaPantalla();
+                    }, this::gaPantalla);
+        }, this::gaPantalla);
     }
 
     // ---------- Qué hacer con un video recién guardado (versión 2.3) ----------
@@ -17326,13 +17666,9 @@ public class MainActivity extends Activity {
                     try {
                         FotoEnVideo.ponerTextos(this, video, info, letreros, imagen,
                                 escalar(p, 0, 85), c);
-                        boolean copia = info.audio && VideoEdicion.audioCopiable(this, video);
-                        File nuevo = null;
-                        if (pcm != null && !copia) {
-                            Audio.pcmAM4a(pcm, m4a, escalar(p, 85, 93), c);
-                            nuevo = m4a;
-                        }
-                        FotoEnVideo.ponerSonido(this, imagen, video, nuevo, copia, info.giro,
+                        File nuevo = sonidoParaCompartir(video, info, pcm, m4a,
+                                escalar(p, 85, 93), c);
+                        FotoEnVideo.ponerSonido(this, imagen, video, nuevo, false, info.giro,
                                 info.seg, salida, c);
                         resultado[0] = Audio.guardar(this, salida, nombre, "video/mp4", true);
                         p.porcentaje(100);
@@ -18796,13 +19132,9 @@ public class MainActivity extends Activity {
                     try {
                         FotoEnVideo.ponerTextos(this, video, info, letreros, imagen,
                                 escalar(p, 0, 85), c);
-                        boolean copia = VideoEdicion.audioCopiable(this, video);
-                        File nuevo = null;
-                        if (!copia) {
-                            Audio.pcmAM4a(pcm, m4a, escalar(p, 85, 93), c);
-                            nuevo = m4a;
-                        }
-                        FotoEnVideo.ponerSonido(this, imagen, video, nuevo, copia, info.giro,
+                        File nuevo = sonidoParaCompartir(video, info, pcm, m4a,
+                                escalar(p, 85, 93), c);
+                        FotoEnVideo.ponerSonido(this, imagen, video, nuevo, false, info.giro,
                                 info.seg, salida, c);
                         resultado[0] = Audio.guardar(this, salida, nombre, "video/mp4", true);
                         p.porcentaje(100);

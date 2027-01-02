@@ -1,1 +1,1 @@
-Versión 2.18: marca de agua sonora en video, marca de agua dinámica, elegir archivos por fecha, los trabajos largos siguen mientras usas otras aplicaciones y la música sola al mezclar ahora llega hasta 2 minutos.
+Versión 2.19: guía de la aplicación con Gemini, efectos de sonido en el taller de video, logo al final con sonido y brillo, grabadora de pantalla y corrección de videos que quedaban mudos al compartir.

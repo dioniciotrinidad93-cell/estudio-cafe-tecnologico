@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Para grabar la pantalla (versión 2.19). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- Para que un trabajo largo siga al usar otras aplicaciones (versión 2.18). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Para elegir fotos por fecha (versión 2.18). -->
@@ -100,5 +102,11 @@
             android:name=".ServicioTrabajo"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Grabadora de pantalla (versión 2.19). -->
+        <service
+            android:name=".ServicioPantalla"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|microphone" />
     </application>
 </manifest>

@@ -1,5 +1,9 @@
 package com.cafetecnologico.estudio;
 
+import android.graphics.Shader;
+import android.graphics.LinearGradient;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.PorterDuff;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -873,6 +877,16 @@ final class FotoEnVideo {
         default Cuadro cuadroInicial(Cuadro primero) {
             return primero;
         }
+
+        /** Versión 2.19: el cuadro del final en el momento t, para un final con movimiento. */
+        default Cuadro cuadroFinalEn(Cuadro fijo, long t) {
+            return fijo;
+        }
+
+        /** Versión 2.19: cada cuánto se escribe un cuadro del final. */
+        default long pasoFinalUs() {
+            return 100000;
+        }
     }
 
     /** Prepara el pintor cuando ya se sabe el tamaño en que se guardará el video. */
@@ -954,6 +968,99 @@ final class FotoEnVideo {
                 @Override
                 public long extraFinalUs() {
                     return extraUs;
+                }
+            };
+        }, temporal, prog, can);
+    }
+
+    /**
+     * Versión 2.19 (sugerencia de Arcángel Fredes, de Argentina): el video completo y, al final, el
+     * logo sobre un lienzo de color. El logo aparece, crece un poco y un brillo lo cruza. No
+     * escribe el sonido.
+     */
+    static void logoAlFinal(Context c, Uri video, Video.Info info, Bitmap logo, int color,
+            double segFinal, File temporal, Audio.Progreso prog, Audio.Cancelado can)
+            throws Exception {
+        final long extraUs = Math.round(segFinal * 1000000);
+        recodificar(c, video, info, new long[0], (w, h) -> {
+            boolean acostado = acostado(info.giro);
+            final int an = acostado ? h : w;
+            final int al = acostado ? w : h;
+            final Bitmap visto = Bitmap.createBitmap(an, al, Bitmap.Config.ARGB_8888);
+            final Bitmap capa = Bitmap.createBitmap(an, al, Bitmap.Config.ARGB_8888);
+            final int[] px = new int[w * h];
+            final Cuadro cuadro = new Cuadro(w, h);
+            return new Pintor() {
+                @Override
+                public int tramo(long pts) {
+                    return -1;
+                }
+
+                @Override
+                public Cuadro pintar(int tramo, Cuadro base) {
+                    return base;
+                }
+
+                @Override
+                public Cuadro cuadroFinal() {
+                    return cuadro;
+                }
+
+                @Override
+                public long extraFinalUs() {
+                    return extraUs;
+                }
+
+                @Override
+                public long pasoFinalUs() {
+                    return 40000;
+                }
+
+                private boolean quieto = false;
+
+                @Override
+                public Cuadro cuadroFinalEn(Cuadro fijo, long t) {
+                    double seg = t / 1000000.0;
+                    // Después del brillo el cuadro ya no cambia: se reutiliza.
+                    if (quieto) return fijo;
+                    if (seg > 2.3) quieto = true;
+                    float escala = (float) (Math.min(an * 0.75 / logo.getWidth(),
+                            al * 0.55 / logo.getHeight())
+                            * (0.9 + 0.1 * Math.min(1.0, seg)));
+                    float ancho = logo.getWidth() * escala;
+                    float alto = logo.getHeight() * escala;
+                    RectF donde = new RectF((an - ancho) / 2, (al - alto) / 2,
+                            (an + ancho) / 2, (al + alto) / 2);
+                    capa.eraseColor(Color.TRANSPARENT);
+                    Canvas sobre = new Canvas(capa);
+                    sobre.drawBitmap(logo, null, donde, new Paint(Paint.FILTER_BITMAP_FLAG));
+                    if (seg > 1.0 && seg < 2.2) {
+                        float x = donde.left + (float) ((seg - 1.0) / 1.2) * (ancho * 1.8f)
+                                - ancho * 0.4f;
+                        float medio = ancho * 0.18f;
+                        Paint brillo = new Paint();
+                        brillo.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP));
+                        brillo.setShader(new LinearGradient(x - medio, donde.top, x + medio,
+                                donde.top + medio,
+                                new int[] {0x00FFFFFF, 0xE6FFFFFF, 0x00FFFFFF}, null,
+                                Shader.TileMode.CLAMP));
+                        sobre.drawRect(donde, brillo);
+                    }
+                    Canvas lienzo = new Canvas(visto);
+                    lienzo.drawColor(color);
+                    Paint aparece = new Paint();
+                    aparece.setAlpha((int) (255 * Math.min(1.0, seg / 0.6)));
+                    lienzo.drawBitmap(capa, 0, 0, aparece);
+                    // Sin usar girar(): ese libera la imagen original y aquí se reutiliza.
+                    Bitmap dentro = visto;
+                    if (info.giro % 360 != 0) {
+                        Matrix vuelta = new Matrix();
+                        vuelta.postRotate((360 - info.giro) % 360);
+                        dentro = Bitmap.createBitmap(visto, 0, 0, an, al, vuelta, true);
+                    }
+                    Video.aYuv(dentro, w, h, px, fijo.y, fijo.u, fijo.v);
+                    if (dentro != visto) dentro.recycle();
+                    return fijo;
                 }
             };
         }, temporal, prog, can);
@@ -1517,10 +1624,10 @@ final class FotoEnVideo {
             final long extraFinal = pintor.extraFinalUs();
             if (cuadroFinal != null && extraFinal > 0) {
                 final long inicioFinal = Math.max(durUs, antes + 1000);
-                final long paso = 100000;
+                final long paso = pintor.pasoFinalUs();
                 for (long t1 = inicioFinal; t1 < inicioFinal + extraFinal; t1 += paso) {
                     if (can != null && can.si()) throw new Audio.Cancelacion();
-                    s.poner(cuadroFinal, t1, can);
+                    s.poner(pintor.cuadroFinalEn(cuadroFinal, t1 - inicioFinal), t1, can);
                     conFoto++;
                 }
             }
